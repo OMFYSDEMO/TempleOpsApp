@@ -48,7 +48,7 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
   </>;
 }
 
-export function Inbox({ refs }: { me: Me; refs: Ref }) {
+export function Inbox({ me, refs }: { me: Me; refs: Ref }) {
   const [status, setStatus] = useState("pending");
   const q = useLoad(() => get(`/inbox?status=${status}`), [status]);
   const [pick, setPick] = useState<Record<string, string[]>>({});
@@ -93,7 +93,7 @@ export function Inbox({ refs }: { me: Me; refs: Ref }) {
           </div>}
         </div>
         {it.status === "pending" && <div className="actions end">
-          <Btn kind="danger" onClick={() => run(async () => { await post(`/inbox/${it.id}/dismiss`, { reason: "manual" }); await q.reload(); }, "Dismissed")}>Dismiss</Btn>
+          {(me.actor.role !== "sales" || !(it.kind === "cancellation" || (it.kind === "new_reservation" && !/request|pending|unconfirmed/i.test(String(it.parsed?.status_text ?? "")) && !/^\((?:Request|Pending)\)/i.test(String(it.subject ?? ""))))) && <Btn kind="danger" onClick={async () => { const reason = await askText("Dismiss this email?", "Why (required)", { ok: "Dismiss", danger: true, body: "e.g. duplicate of an existing booking, test booking, guest cancelled. A reservation that clashes with another stay is booked after moving the other stay, not dismissed." }); if (reason && reason.trim().length >= 3) await run(async () => { await post(`/inbox/${it.id}/dismiss`, { reason }); await q.reload(); }, "Dismissed"); }}>Dismiss</Btn>}
           <Btn onClick={() => run(async () => { const r = await post(`/inbox/${it.id}/reparse`); await q.reload(); toast(r.auto?.applied ? `Applied automatically: ${r.auto.what}` : r.auto?.note ? `Read again · still waiting: ${r.auto.note}` : `Read again · ${r.status}`); })}>Re-read</Btn>
           {it.kind === "new_reservation" && <Btn kind="primary" disabled={sel.length === 0 || !ratePaise} onClick={() => book(it)}>{sel.length ? `Book ${selNames}${ratePaise ? ` @ ${inr(ratePaise)}/night` : ""}` : "Pick a room to book"}</Btn>}
           {it.kind === "cancellation" && <Btn kind="primary" onClick={() => book(it)}>Cancel the booking</Btn>}

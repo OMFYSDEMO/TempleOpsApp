@@ -5,7 +5,8 @@ import { splitInclusive } from "../domain/money";
 import { readRawEmail } from "../email/raw";
 import { parseInboundEmail, PARSER_VERSION, type ParsedEmail } from "../email/parsers";
 import { createBooking, gstPolicy, conflicts } from "../services/bookings";
-import { autoApply, REF_MATCH, refArgs } from "../services/inboxAuto";
+import { autoApply, REF_MATCH, refArgs, findByGuestAndDates } from "../services/inboxAuto";
+import { notifyRole } from "../services/notify";
 import { slabBpForRoomNight } from "../domain/gst";
 import { isWholeVilla } from "../email/parsers";
 import type { Env } from "../env";
@@ -111,10 +112,9 @@ function paymentRequestNote(parsed: ParsedEmail): string | null {
     const d = parsed.data as Record<string, any>;
     return `bank confirms ${d.counterparty ?? "the beneficiary"} received ₹${(Number(d.amount_paise) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })} (${d.method ?? "transfer"} ${d.reference ?? ""}); the payment out is on its own debit alert: filed automatically`;
   }
-  if (parsed.kind !== "payment_request") return null;
-  const d = parsed.data as Record<string, any>;
-  const amt = d.amount_due_paise != null ? `₹${(Number(d.amount_due_paise) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "an amount";
-  return `payment link sent to ${d.guest_name ?? "the guest"} for ${amt} (booking ${d.booking_ref ?? "?"}); the payment is recorded when its confirmation or Airpay receipt arrives`;
+  // A STAAH payment link is not filed here: automation files it when its booking is in AVOS, and otherwise keeps it
+  // waiting as "Booking missing in AVOS" (STAAH sends no reservation email for a pay-by-link booking).
+  return null;
 }
 
 async function ownMailNote(env: Env, propertyId: string, from: string, subject: string, html: string | undefined, text: string | undefined, parsed: ParsedEmail): Promise<string | null> {
@@ -139,9 +139,36 @@ async function applyAutomation(env: Env, propertyId: string, iid: string, status
   if (property.inbox_automation === 1 && (status === "pending" || status === "routed")) {
     auto = await autoApply(env.DB, property, { id: iid, kind: parsed.kind, source: parsed.source, external_ref: parsed.external_ref, subject }, parsed);
     if (!auto.applied && auto.note !== "already recorded") await env.DB.prepare("UPDATE inbox_items SET auto_note = ? WHERE id = ?").bind(auto.note, iid).run();
+    // A reservation that clashes with a stay AVOS already holds is a likely overbooking: the revenue desk and the owner
+    // hear of it at once, not only when the sales card goes overdue.
+    if (!auto.applied && parsed.kind === "new_reservation" && /possible overbooking|rooms are free for those dates/.test(auto.note)) {
+      const told = await one(env.DB, "SELECT id FROM notifications WHERE kind = 'overbooking_clash' AND ref_id = ? LIMIT 1", iid);
+      if (!told) {
+        const d = parsed.data as Record<string, any>;
+        const b = new Batch(env.DB, null);
+        const msg = `Possible overbooking: ${d.guest_name ?? "a guest"} (${d.channel ?? parsed.source}) ${d.check_in ?? "?"} → ${d.check_out ?? "?"} · ${auto.note}`;
+        await notifyRole(b, propertyId, "revenue", "overbooking_clash", msg, { kind: "inbox_item", id: iid });
+        await notifyRole(b, propertyId, "owner", "overbooking_clash", msg, { kind: "inbox_item", id: iid });
+        await b.run();
+      }
+    }
   }
   const row = await one<{ status: string; booking_id: string | null; payment_id: string | null }>(env.DB, "SELECT status, booking_id, payment_id FROM inbox_items WHERE id = ?", iid);
   return { id: iid, status: row?.status ?? status, booking_id: row?.booking_id ?? null, payment_id: row?.payment_id ?? null, auto, parsed };
+}
+
+/**
+ * Cron: cards that wait on something people do elsewhere are tried again: a payment link closes once its booking is
+ * added, a cancellation once its booking can be found, a change once the booking matches it. No email is re-read.
+ */
+export async function recheckWaiting(env: Env, propertyId: string) {
+  const rows = await all<any>(env.DB, `SELECT id, source, kind, external_ref, parsed_json, subject, status FROM inbox_items
+     WHERE property_id = ? AND status = 'pending' AND kind IN ('payment_request','cancellation','modification') ORDER BY received_at LIMIT 25`, propertyId);
+  for (const r of rows) {
+    const data = JSON.parse(r.parsed_json ?? "{}");
+    const parsed = { source: r.source, kind: r.kind, external_ref: r.external_ref, data, confidence: data.confidence ?? "high" } as ParsedEmail;
+    try { await applyAutomation(env, propertyId, r.id, r.status, parsed, r.subject ?? ""); } catch (e) { console.error("inbox recheck failed", r.id, e); }
+  }
 }
 
 /** Shared with the Email Worker: store an inbound email as an inbox item (duplicates flagged, payments routed), then apply it. */
@@ -255,9 +282,9 @@ r.post("/:id/approve", async (c) => {
     return c.json({ booking: result });
   }
   if (item.kind === "cancellation") {
-    if (!item.external_ref) throw new HttpError(400, "cancellation email has no reference; dismiss and cancel the booking manually");
-    const bk: any = await one(c.env.DB, `SELECT id FROM bookings WHERE property_id = ? AND ${REF_MATCH} AND status NOT IN ('cancelled','no_show','checked_out')`, p.id, ...refArgs(item.external_ref));
-    if (!bk) throw new HttpError(404, `no open booking with reference ${item.external_ref}`);
+    let bk: any = item.external_ref ? await one(c.env.DB, `SELECT id FROM bookings WHERE property_id = ? AND ${REF_MATCH} AND status NOT IN ('cancelled','no_show','checked_out')`, p.id, ...refArgs(item.external_ref)) : null;
+    if (!bk) bk = await findByGuestAndDates(c.env.DB, p, { source: item.source, kind: item.kind, external_ref: item.external_ref, data: JSON.parse(item.parsed_json ?? "{}"), confidence: "high" } as any);
+    if (!bk) throw new HttpError(404, `no open booking with reference ${item.external_ref ?? "?"}, nor one for that guest on those dates: cancel the booking by hand, then dismiss with the reason`);
     const { cancelBooking } = await import("../services/bookings");
     const res = await cancelBooking(c.env.DB, actor, p, bk.id, "cancelled", `OTA cancellation (${item.source})`);
     const b = new Batch(c.env.DB, actor);
@@ -274,9 +301,19 @@ r.post("/:id/dismiss", async (c) => {
   const item: any = await one(c.env.DB, "SELECT * FROM inbox_items WHERE id = ? AND property_id = ?", c.req.param("id"), p.id);
   if (!item) throw new HttpError(404, "inbox item not found");
   const x = await body(c).catch(() => ({} as Record<string, unknown>));
+  // A reservation, cancellation or change from STAAH / an OTA / the website engine is real business: it is never dropped
+  // silently. A reason is required, and only the revenue desk or the owner may dismiss a confirmed one or a cancellation;
+  // sales book it (or move the clashing stay) instead. An unconfirmed website request may be dismissed by sales, with a reason.
+  const reason = (optStr(x.reason, "reason") ?? "").trim();
+  const booking = ["new_reservation", "cancellation", "modification", "payment_request"].includes(item.kind);
+  if (booking && (reason.length < 3 || reason === "manual")) throw new HttpError(400, "say why this is dismissed (e.g. duplicate of booking X, test, guest cancelled)");
+  const statusText = String(JSON.parse(item.parsed_json ?? "{}").status_text ?? "");
+  const unconfirmed = /request|pending|unconfirmed/i.test(statusText) || /^\((?:Request|Pending)\)/i.test(String(item.subject ?? ""));
+  if (actor.role === "sales" && (item.kind === "cancellation" || (item.kind === "new_reservation" && !unconfirmed)))
+    throw new HttpError(403, "a confirmed booking or a cancellation is not dismissed by sales: book it (or cancel the booking), or ask the revenue desk");
   const b = new Batch(c.env.DB, actor);
   b.add("UPDATE inbox_items SET status = 'dismissed', reviewed_by = ?, reviewed_at = ? WHERE id = ?", actor.id, nowIso(), item.id);
-  b.audit("inbox.dismiss", "inbox_item", item.id, { status: item.status }, { status: "dismissed", reason: optStr(x.reason, "reason") });
+  b.audit("inbox.dismiss", "inbox_item", item.id, { status: item.status }, { status: "dismissed", reason: reason || null, kind: item.kind });
   await b.run();
   return c.json({ ok: true });
 });

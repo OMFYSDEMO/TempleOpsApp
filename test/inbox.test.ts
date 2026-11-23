@@ -96,8 +96,17 @@ describe("Inbox automation", () => {
     const ing = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@mybookingsite.io", subject: "The Meadows Varkala - Payment link - reference 10609000001061952136", text });
     expect(ing.parsed).toMatchObject({ source: "staahmax", kind: "payment_request", external_ref: "10609000001061952136" });
     expect(ing.parsed.data).toMatchObject({ booking_ref: "1060900000106195", guest_name: "Test Guest", amount_due_paise: 100, check_in: "2026-10-27", check_out: "2026-10-28" });
-    expect(ing.status).toBe("dismissed");
-    expect((await sql("SELECT auto_note FROM inbox_items WHERE id = ?", ing.id))[0].auto_note).toMatch(/payment link sent to Test Guest for ₹1\.00 \(booking 1060900000106195\)/);
+    // No booking for it in AVOS: STAAH never sent the reservation, so it waits as a missing booking for sales.
+    expect(ing.status).toBe("pending");
+    expect((await sql("SELECT auto_note FROM inbox_items WHERE id = ?", ing.id))[0].auto_note).toMatch(/^Booking missing in AVOS: STAAH sent a payment link to Test Guest for ₹1\.00 \(reservation 1060900000106195/);
+    // Once the desk adds the booking with that reference, the 5-minute re-check files the link against it.
+    await ok("prachi", "POST", "/api/bookings", { guest_name: "Test Guest", guest_phone: "9000000777", channel_code: "direct", external_ref: "1060900000106195", check_in: "2027-10-27", check_out: "2027-10-28", rooms: [{ room_id: "loc_r3", nightly_rate_paise: 100 }] });
+    const { recheckWaiting } = await import("../src/routes/inbox");
+    const { env } = await import("cloudflare:test");
+    await recheckWaiting(env as any, "prop_meadows");
+    const after = (await sql("SELECT status, auto_note FROM inbox_items WHERE id = ?", ing.id))[0];
+    expect(after.status).toBe("dismissed");
+    expect(after.auto_note).toMatch(/payment link sent to Test Guest for ₹1\.00 on Test Guest's booking/);
   });
 
   it("records a STAAH Max online payment against the booking once, whichever of it and Airpay's receipt comes first", async () => {

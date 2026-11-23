@@ -39,7 +39,7 @@ describe("Work queue", () => {
     expect(revenue.raised.find((i: any) => i.key === `inbox:${inbox.id}`)).toBeTruthy();
     const owner = await ok("shaji", "GET", "/api/work");
     expect(owner.raised.find((i: any) => i.key === `inbox:${inbox.id}`)?.owner_role).toBe("sales");
-    await ok("prachi", "POST", `/api/inbox/${inbox.id}/dismiss`, { reason: "handled" });
+    await ok("trupti", "POST", `/api/inbox/${inbox.id}/dismiss`, { reason: "handled: duplicate" });
     await runCron(env as any);
     expect((await sql("SELECT cleared_at FROM work_escalations WHERE item_key = ?", `inbox:${inbox.id}`))[0].cleared_at).toBeTruthy();
     const slips = await ok("shaji", "GET", "/api/work/slips?days=7");

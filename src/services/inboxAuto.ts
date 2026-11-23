@@ -11,7 +11,7 @@ import { recordPayment } from "./payments";
 import { hashLine, proposeMatch } from "../domain/recon";
 import { candidatesFor } from "../routes/recon";
 import { addDays } from "../domain/dates";
-import { rankStaysForPayment, confidentStay } from "./airpayMatch";
+import { rankStaysForPayment, confidentStay, nameFit } from "./airpayMatch";
 
 /**
  * Inbox automation (W1). A parsed email is applied to the books the moment it arrives when every fact lines up;
@@ -28,8 +28,33 @@ import { rankStaysForPayment, confidentStay } from "./airpayMatch";
 export const AFTER_STAY = "OTA cancelled after the stay was checked out";
 export const REF_MATCH = "(external_ref = ? OR external_ref LIKE ? OR external_ref LIKE ?)";
 export const refArgs = (ref: string) => [ref, `${ref} (%`, `% (${ref})`];
+/** Note on a payment link whose reservation never reached AVOS (the work queue and the inbox show it as such). */
+export const MISSING = "Booking missing in AVOS:";
 
-export type AutoResult = { applied: true; what: "booked" | "cancelled" | "paid" | "settled" | "statement line"; id: string } | { applied: false; note: string };
+/** The booking a STAAH Max payment link is for: by the order number, or by the reservation number it starts with. */
+export function bookingForPaymentLink(db: D1Database, propertyId: string, order: string | null, bookingRef: unknown) {
+  const ref = bookingRef ? String(bookingRef) : null;
+  if (!order && !ref) return Promise.resolve(null);
+  return one<{ id: string; name: string }>(db, `SELECT b.id, g.name FROM bookings b JOIN guests g ON g.id = b.guest_id WHERE b.property_id = ?
+      AND (${order ? "b.external_ref = ? OR b.external_ref LIKE ? OR b.external_ref LIKE ?" : "0"} ${ref ? "OR b.external_ref = ? OR b.external_ref LIKE ? OR b.external_ref LIKE ? OR b.external_ref LIKE ?" : ""})
+      ORDER BY b.created_at DESC LIMIT 1`, propertyId, ...(order ? refArgs(order) : []), ...(ref ? [...refArgs(ref), `${ref}%`] : []));
+}
+
+/**
+ * A live booking without a reference that is the one an OTA/STAAH email speaks of: same check-in and check-out, the
+ * guest's name fitting, and (when the email names it) the same channel. Only when exactly one fits.
+ */
+export async function findByGuestAndDates(db: D1Database, property: PropertyRow, parsed: ParsedEmail): Promise<{ id: string; status: string; guest_id: string } | null> {
+  const d = parsed.data as Record<string, any>;
+  if (!d.guest_name || !d.check_in || !d.check_out) return null;
+  const channel = await resolveChannel(db, property.id, parsed);
+  const rows = await all<{ id: string; status: string; guest_id: string; name: string; channel_code: string }>(db, `SELECT b.id, b.status, b.guest_id, g.name, ch.code AS channel_code FROM bookings b JOIN guests g ON g.id = b.guest_id JOIN channels ch ON ch.id = b.channel_id
+     WHERE b.property_id = ? AND b.check_in = ? AND b.check_out = ? AND b.status NOT IN ('cancelled','no_show','checked_out') AND (b.external_ref IS NULL OR b.external_ref = '')`, property.id, String(d.check_in), String(d.check_out));
+  const fits = rows.filter((r) => nameFit(String(d.guest_name), r.name) && (!channel || r.channel_code.split("_")[0] === channel.code.split("_")[0]));
+  return fits.length === 1 ? fits[0] : null;
+}
+
+export type AutoResult = { applied: true; what: "booked" | "cancelled" | "paid" | "settled" | "statement line" | "filed" | "no change"; id: string } | { applied: false; note: string };
 
 /** Automation acts for the owner (FKs need a real user) but signs the audit as itself. */
 /**
@@ -154,10 +179,14 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
         const done = await one<{ name: string; check_in: string; check_out: string }>(db, `SELECT g.name, b.check_in, b.check_out FROM bookings b JOIN guests g ON g.id = b.guest_id WHERE b.property_id = ? AND ${REF_MATCH} AND b.status = 'checked_out' ORDER BY b.created_at DESC LIMIT 1`, property.id, ...refArgs(String(item.external_ref)));
         if (done) return { applied: false, note: `${AFTER_STAY} (${done.name}, ${done.check_in} → ${done.check_out}): check with the OTA whether the stay will be paid, then dismiss` };
       }
-      if (open.length !== 1) return { applied: false, note: open.length ? "more than one open booking carries that reference" : `no open booking with reference ${item.external_ref}` };
+      // No reference on our side (a stay migrated from AVOS Books, or keyed in by hand): the guest, the dates and the channel.
+      let adoptRef = false;
+      if (!open.length) { const m = await findByGuestAndDates(db, property, parsed); if (m) { open = [m]; adoptRef = true; } }
+      if (open.length !== 1) return { applied: false, note: open.length ? "more than one open booking carries that reference" : `no open booking with reference ${item.external_ref}, nor one for ${d.guest_name ?? "that guest"} on ${d.check_in ?? "?"} → ${d.check_out ?? "?"}: find the booking and cancel it by hand` };
       if (open[0].status === "checked_in") return { applied: false, note: "guest is checked in: a person decides" };
       const res = await cancelBooking(db, actor, property, open[0].id, "cancelled", `${item.source} cancellation email`);
       const b = new Batch(db, actor);
+      if (adoptRef) b.add("UPDATE bookings SET external_ref = ? WHERE id = ? AND (external_ref IS NULL OR external_ref = '')", d.ota_ref && d.ota_ref !== item.external_ref ? `${item.external_ref} (${d.ota_ref})` : item.external_ref, open[0].id);
       b.add("UPDATE inbox_items SET status = 'approved', booking_id = ?, auto_applied = 1, auto_note = NULL, reviewed_at = ? WHERE id = ?", open[0].id, nowIso(), item.id);
       b.audit("inbox.auto_cancel", "inbox_item", item.id, { status: "pending" }, { status: "approved", cancelled: open[0].id, refund_approval: res.refundApprovalId });
       await notifyRole(b, property.id, "sales", "inbox_auto_cancelled", `Booking ${item.external_ref} cancelled by ${item.source} email${res.paidPaise > 0 ? " · refund awaits approval" : ""}`, { kind: "booking", id: open[0].id });
@@ -287,7 +316,44 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       await b.run();
       return { applied: true, what: "statement line", id: lid };
     }
-    if (item.kind === "modification") return { applied: false, note: "modifications are applied by hand: compare with the booking and edit it" };
+    if (item.kind === "payment_request") {
+      // A STAAH Max payment link is sent for a reservation: if AVOS has no booking for it, STAAH never sent the
+      // reservation (it does not for pay-by-link bookings), so the desk must add it. Otherwise it is only a record.
+      const bk = await bookingForPaymentLink(db, property.id, item.external_ref, d.booking_ref);
+      const amt = d.amount_due_paise != null ? `₹${(Number(d.amount_due_paise) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "an amount";
+      if (bk) {
+        const b = new Batch(db, actor);
+        b.add("UPDATE inbox_items SET status = 'dismissed', booking_id = ?, auto_applied = 1, auto_note = ?, reviewed_at = ? WHERE id = ?", bk.id, `payment link sent to ${d.guest_name ?? "the guest"} for ${amt} on ${bk.name}'s booking: the payment is recorded when its confirmation or Airpay receipt arrives`, nowIso(), item.id);
+        await b.run();
+        return { applied: true, what: "filed", id: bk.id };
+      }
+      return { applied: false, note: `${MISSING} STAAH sent a payment link to ${d.guest_name ?? "the guest"} for ${amt} (reservation ${d.booking_ref ?? item.external_ref}, ${d.check_in ?? "?"} → ${d.check_out ?? "?"}) but STAAH never sent the reservation itself. Add it in Reservations with booking reference ${d.booking_ref ?? item.external_ref}; if the guest cancelled, dismiss with that reason` };
+    }
+    if (item.kind === "modification") {
+      // Say what changed against the booking; a "modification" that changes nothing AVOS keeps is filed by itself.
+      const refs = [item.external_ref, d.ota_ref].filter(Boolean).map(String);
+      let bk: any = null;
+      for (const r of refs) { bk = await one<any>(db, `SELECT b.* FROM bookings b WHERE b.property_id = ? AND ${REF_MATCH} AND b.status NOT IN ('cancelled','no_show') ORDER BY b.created_at DESC LIMIT 1`, property.id, ...refArgs(r)); if (bk) break; }
+      if (!bk) { const m = await findByGuestAndDates(db, property, parsed); if (m) bk = await one<any>(db, "SELECT * FROM bookings WHERE id = ?", m.id); }
+      if (!bk) return { applied: false, note: `no booking in AVOS for reservation ${item.external_ref ?? "?"}: book it from the email, then dismiss` };
+      const rooms = await all<{ name: string }>(db, "SELECT l.name FROM booking_rooms br JOIN locations l ON l.id = br.room_id WHERE br.booking_id = ?", bk.id);
+      const changes: string[] = [];
+      if (d.check_in && d.check_in !== bk.check_in) changes.push(`check-in ${bk.check_in} → ${d.check_in}`);
+      if (d.check_out && d.check_out !== bk.check_out) changes.push(`check-out ${bk.check_out} → ${d.check_out}`);
+      if (d.room_name && !rooms.some((r) => String(d.room_name).toLowerCase().startsWith(r.name.toLowerCase()) || r.name.toLowerCase().startsWith(String(d.room_name).toLowerCase()))) changes.push(`room ${rooms.map((r) => r.name).join(" + ") || "?"} → ${d.room_name}`);
+      if (d.rooms && Number(d.rooms) !== rooms.length) changes.push(`rooms ${rooms.length} → ${d.rooms}`);
+      if (d.adults && Number(d.adults) !== bk.adults) changes.push(`adults ${bk.adults} → ${d.adults}`);
+      if (d.room_total_paise && Math.abs(Number(d.room_total_paise) - bk.room_total_paise) > 100) changes.push(`room charges ₹${(bk.room_total_paise / 100).toLocaleString("en-IN")} → ₹${(Number(d.room_total_paise) / 100).toLocaleString("en-IN")}`);
+      if (!changes.length) {
+        const b = new Batch(db, actor);
+        b.add("UPDATE inbox_items SET status = 'dismissed', booking_id = ?, auto_applied = 1, auto_note = ?, reviewed_at = ? WHERE id = ?", bk.id, "no change to dates, room, guests or amount: filed automatically", nowIso(), item.id);
+        b.audit("inbox.auto_modification", "inbox_item", item.id, { status: "pending" }, { status: "dismissed", booking_id: bk.id, changes: [] });
+        await b.run();
+        return { applied: true, what: "no change", id: bk.id };
+      }
+      await db.prepare("UPDATE inbox_items SET booking_id = ? WHERE id = ?").bind(bk.id, item.id).run();
+      return { applied: false, note: `changed: ${changes.join("; ")}. Open the booking and Amend it to match, then dismiss` };
+    }
     return { applied: false, note: "could not tell what this email is" };
   } catch (e: any) {
     // Anything the books refuse (locked month, clash, bad data) leaves the card for a person, with the reason.

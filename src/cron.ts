@@ -3,7 +3,7 @@ import { Batch, all } from "./db";
 import { nowIso } from "./domain/dates";
 import { notifyRole, notifyUser } from "./services/notify";
 import { PARSER_VERSION } from "./email/parsers";
-import { reparseItem } from "./routes/inbox";
+import { reparseItem, recheckWaiting } from "./routes/inbox";
 import { runEscalations } from "./services/work";
 import { runIdArchive } from "./services/drive";
 import { runAutoInvoices } from "./services/invoices";
@@ -47,6 +47,8 @@ export async function runCron(env: Env) {
     // Inbox items still waiting that were read by an older parser: read them again, so a template fix reaches old cards.
     const stale = await all<any>(env.DB, "SELECT id FROM inbox_items WHERE property_id = ? AND status IN ('pending','routed') AND auto_applied = 0 AND raw_key IS NOT NULL AND (parser_version IS NULL OR parser_version != ?) ORDER BY received_at LIMIT 20", p.id, PARSER_VERSION);
     for (const it of stale) { try { await reparseItem(env, p.id, it.id, null); } catch (e) { console.error("inbox re-read failed", it.id, e); } }
+    // Payment links whose booking was missing, cancellations and changes that could not be matched: try again.
+    try { await recheckWaiting(env, p.id); } catch (e) { console.error("inbox recheck failed", p.id, e); }
     // Guest IDs: 48 hours after a stay ends, move its documents to the owner's Drive and drop the copies here.
     try { await runIdArchive(env, p, now); } catch (e) { console.error("id archive failed", p.id, e); }
     // Guest invoices: every checked-out stay gets one, dated its check-out, whether or not the guest asks.
