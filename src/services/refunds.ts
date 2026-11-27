@@ -63,3 +63,20 @@ export function checkRefund(x: RefundInput, q: Awaited<ReturnType<typeof refundQ
 }
 
 export const REASON_LABEL: Record<ReasonCode, string> = { guest_cancelled: "guest cancelled", date_change: "date change", overbooking: "overbooking", hotel_cancelled: "cancelled by the hotel", no_show: "no-show", other: "other" };
+
+/** How the guest paid a booking (distinct methods, comma-separated), for the refund approval; a.ref_id is the booking. */
+export const REFUND_METHODS_SQL = "SELECT group_concat(DISTINCT p.method) FROM payments p WHERE p.booking_id = a.ref_id AND p.status != 'void' AND p.kind != 'refund' AND p.method != 'ota'";
+
+export const METHOD_LABEL: Record<string, string> = { upi: "UPI to bank", bank: "bank transfer", card: "card machine", airpay: "Airpay (gateway)", cash: "cash" };
+const rupees = (paise: number) => (paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 });
+
+/** The owner's "refund to pay" alert: the amount, how the guest paid, what the gateway or card machine kept, and what Meadows received. */
+export function refundToPayMessage(amountPaise: number, methods: string | null, rr: { charges_paise: number; net_received_paise: number } | null) {
+  const how = methods ? methods.split(",").map((m) => METHOD_LABEL[m] ?? m).join(" + ") : "method not recorded";
+  let money = "";
+  if (rr) {
+    money = rr.charges_paise > 0 ? ` · charges ${rupees(rr.charges_paise)} kept · Meadows received ${rupees(rr.net_received_paise)}` : ` · no charges · Meadows received ${rupees(rr.net_received_paise)}`;
+    if (amountPaise > rr.net_received_paise) money += ` · refund is ${rupees(amountPaise - rr.net_received_paise)} MORE than received`;
+  }
+  return `Refund approved: ${rupees(amountPaise)} · paid by ${how}${money} — make the bank transfer and record it`;
+}

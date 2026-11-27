@@ -65,6 +65,22 @@ describe("Cancellation refunds", () => {
     const n = await ok("sindhu", "POST", `/api/bookings/${ns.booking.id}/no-show`, {});
     expect(n.refundApprovalId).toBeNull();
   });
+
+  it("the approval and the owner's alert say how the guest paid and what the gateway kept; a paid refund leaves the to-pay list", async () => {
+    const b = await stay("Gateway Guest", "9400000799", "loc_r2", in_(30), in_(31));
+    await pay(b.booking.id, "airpay", 1155000);
+    const r = await ok("prachi", "POST", `/api/bookings/${b.booking.id}/cancel`, { reason: "Over Booking", refund: { reason_code: "overbooking", refund_paise: 1117520, ...bank } });
+    const pending = (await ok("trupti", "GET", "/api/approvals")).approvals.find((a: any) => a.id === r.refundApprovalId);
+    expect(pending).toMatchObject({ rf_methods: "airpay", rf_charges: 37480, rf_net: 1117520, rf_paid_out: 0 });
+    await ok("trupti", "POST", `/api/approvals/${r.refundApprovalId}/approve`, {});
+    const [n] = await sql("SELECT message FROM notifications WHERE kind = 'refund_to_pay' AND ref_id = ? ORDER BY created_at DESC LIMIT 1", b.booking.id);
+    expect(n.message).toContain("paid by Airpay (gateway)");
+    expect(n.message).toContain("charges 374.80 kept");
+    expect(n.message).toContain("Meadows received 11,175.20");
+    await ok("shaji", "POST", `/api/approvals/refunds/${r.refundApprovalId}/pay`, { reference: "NEFT-1" });
+    const paid = (await ok("shaji", "GET", "/api/approvals?status=approved")).approvals.find((a: any) => a.id === r.refundApprovalId);
+    expect(paid.rf_paid_out).toBe(1);
+  });
 });
 
 describe("Refund asked after the booking was cancelled", () => {
@@ -97,4 +113,5 @@ describe("Refund asked after the booking was cancelled", () => {
     expect(q.days_before_arrival).toBeGreaterThanOrEqual(7);
     expect(q.policy_refund_paise).toBe(500000);
   });
+
 });

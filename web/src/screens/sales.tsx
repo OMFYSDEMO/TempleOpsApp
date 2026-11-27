@@ -338,6 +338,7 @@ function CancelWithRefund({ d, onClose, onDone, mode = "cancel" }: { d: any; onC
     <Chips label="Reason" value={f.reason_code} options={REASON_OPTS} onChange={(v) => setF({ ...f, reason_code: v, refund: "" })} />
     <Field label={f.reason_code === "other" ? "What happened (required)" : "Note (optional)"}><input value={f.reason_note} onChange={(e: any) => setF({ ...f, reason_note: e.currentTarget.value })} placeholder="e.g. guest's flight cancelled" /></Field>
     {!quote ? <Loading error={q.error} /> : <>
+      {quote.lines.length > 0 && <div className={`note ${quote.charges_paise > 0 ? "amb" : ""}`}>Paid by <b>{[...new Set(quote.lines.filter((l: any) => l.amount_paise > 0).map((l: any) => l.method === "airpay" ? "Airpay (gateway: QR or link)" : PAY_LABEL[l.method] ?? l.method))].join(" + ")}</b>{quote.charges_paise > 0 ? <> · <b className="num">{inr(quote.charges_paise)}</b> kept in charges · Meadows received <b className="num">{inr(quote.net_received_paise)}</b>. Tell the owner the method and the charges.</> : " · no charges"}</div>}
       {quote.lines.map((l: any, i: number) => <Row key={i} label={`${PAY_LABEL[l.method] ?? l.method} · ${fmtDate(l.received_on)}${l.reference ? ` · ${l.reference}` : ""}`} value={<>{inr(l.amount_paise)}{l.charge_paise ? <small> · charges − {inr(l.charge_paise)}</small> : null}</>} />)}
       <Row label="Guest paid" value={inr(quote.paid_paise)} />
       <Row label="Less gateway and card-machine charges" value={`− ${inr(quote.charges_paise)}`} />

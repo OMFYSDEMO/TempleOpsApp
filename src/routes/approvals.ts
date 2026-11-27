@@ -2,6 +2,7 @@ import { newRouter, requireCap, body, str, optStr, oneOf, paise } from "../app";
 import { Batch, HttpError, all, one, id, assertPeriodOpen, defaultBank, bankAccount } from "../db";
 import { nowIso, todayIn } from "../domain/dates";
 import { notifyUser } from "../services/notify";
+import { REFUND_METHODS_SQL, refundToPayMessage } from "../services/refunds";
 
 const r = newRouter();
 r.use("*", requireCap("approvals"));
@@ -12,7 +13,9 @@ r.get("/", async (c) => {
   // A refund carries its request: reason, what was received after charges, the policy, and the bank account to pay.
   const rows = await all(c.env.DB, `SELECT a.*, ru.name AS requested_name, du.name AS decided_name,
        rr.reason_code AS rf_reason, rr.reason_note AS rf_note, rr.days_before_arrival AS rf_days, rr.paid_paise AS rf_paid, rr.charges_paise AS rf_charges, rr.net_received_paise AS rf_net,
-       rr.policy_refund_paise AS rf_policy, rr.above_policy_reason AS rf_above, rr.payee_name AS rf_payee, rr.account_no AS rf_account, rr.ifsc AS rf_ifsc, rr.bank_name AS rf_bank
+       rr.policy_refund_paise AS rf_policy, rr.above_policy_reason AS rf_above, rr.payee_name AS rf_payee, rr.account_no AS rf_account, rr.ifsc AS rf_ifsc, rr.bank_name AS rf_bank,
+       CASE WHEN a.kind = 'refund' THEN (${REFUND_METHODS_SQL}) END AS rf_methods,
+       CASE WHEN a.kind = 'refund' THEN EXISTS (SELECT 1 FROM payments p WHERE p.refund_approval_id = a.id AND p.status != 'void') END AS rf_paid_out
      FROM approvals a LEFT JOIN users ru ON ru.id = a.requested_by LEFT JOIN users du ON du.id = a.decided_by LEFT JOIN refund_requests rr ON rr.approval_id = a.id
      WHERE a.property_id = ? AND a.status = ? ORDER BY a.created_at DESC LIMIT 100`, p.id, status);
   const recent = await all(c.env.DB, `SELECT a.*, du.name AS decided_name FROM approvals a LEFT JOIN users du ON du.id = a.decided_by WHERE a.property_id = ? AND a.status IN ('approved','returned') ORDER BY a.decided_at DESC LIMIT 20`, p.id);
@@ -37,7 +40,11 @@ r.post("/:id/approve", async (c) => {
     if (bk.created_by) notifyUser(b, p.id, bk.created_by, "booking_approved", `Booking ${bk.id} approved`, { kind: "booking", id: bk.id });
   } else if (a.kind === "refund") {
     const owners = await all<{ id: string }>(c.env.DB, "SELECT id FROM users WHERE property_id = ? AND role = 'owner' AND active = 1", p.id);
-    for (const o of owners) notifyUser(b, p.id, o.id, "refund_to_pay", `Refund approved: ${(a.amount_paise / 100).toLocaleString("en-IN")} — make the bank transfer and record it`, { kind: "booking", id: a.ref_id });
+    // The owner pays from this alert: say how the guest paid and what the gateway kept, so a full refund of a gateway payment is a choice, not a surprise.
+    const rr = await one<{ charges_paise: number; net_received_paise: number }>(c.env.DB, "SELECT charges_paise, net_received_paise FROM refund_requests WHERE approval_id = ?", a.id);
+    const m = await one<{ methods: string | null }>(c.env.DB, `SELECT (${REFUND_METHODS_SQL.replace("a.ref_id", "?")}) AS methods`, a.ref_id);
+    const msg = refundToPayMessage(a.amount_paise, m?.methods ?? null, rr);
+    for (const o of owners) notifyUser(b, p.id, o.id, "refund_to_pay", msg, { kind: "booking", id: a.ref_id });
   }
   b.audit("approval.approve", "approval", a.id, { status: "pending" }, { status: "approved", kind: a.kind, ref_id: a.ref_id });
   await b.run();
