@@ -33,6 +33,18 @@ describe("Audit fixes", () => {
     expect(await work("sindhu")).not.toContain(`unpaid:${b.booking.id}`);
   });
 
+  it("a guest still checked in after the check-out date shows on the desk and can be checked out with the real time", async () => {
+    const ci = addDays(today, -8), co = addDays(today, -6);
+    const b = await book("Overstay Guest", "9500000409", ci, co, "loc_r1");
+    await ok("sindhu", "POST", `/api/bookings/${b.booking.id}/check-in`, { arrived_at: `${ci}T15:00:00+05:30` });
+    const desk = await ok("sindhu", "GET", "/api/bookings/frontdesk/today");
+    expect(desk.overdue_departures.map((x: any) => x.id)).toContain(b.booking.id);
+    expect([...desk.departures, ...desk.in_house].map((x: any) => x.id)).not.toContain(b.booking.id);
+    const out = await ok("sindhu", "POST", `/api/bookings/${b.booking.id}/check-out`, { departed_at: `${co}T11:00:00+05:30` });
+    expect(out.housekeeping_tasks).toHaveLength(0);
+    expect((await ok("sindhu", "GET", "/api/bookings/frontdesk/today")).overdue_departures.map((x: any) => x.id)).not.toContain(b.booking.id);
+  });
+
   it("an approved refund stays on the owner's My work until it is paid", async () => {
     const b = await book("Refund Guest", "9500000402", "2027-10-01", "2027-10-02", "loc_r2");
     await ok("sindhu", "POST", "/api/payments", { booking_id: b.booking.id, method: "cash", amount_paise: 100000 });

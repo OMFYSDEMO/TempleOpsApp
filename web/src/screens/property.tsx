@@ -45,6 +45,14 @@ export function FrontDesk({ }: { me: Me; refs: Ref }) {
           <Btn small kind="danger" onClick={() => noShow(b)}>No-show</Btn></div>
       </div>; })}
     </Card>}
+    {(q.data.overdue_departures ?? []).length > 0 && <Card tone="amb" title="Should have left · still checked in" sub="the check-out date has passed but nobody checked the guest out · set when they left, then check out">
+      {q.data.overdue_departures.map((b: any) => { const leftVal = left[b.id] ?? `${b.check_out}T11:00`; const nowLocal = nowAtProperty(); return <div className="row lrow" key={b.id}>
+        <div><div><b>{b.guest_name}</b> · {b.room_names}</div><div className="sub">{b.channel_name} · {b.collection_type === "channel_collect" ? "OTA collect — nothing to take" : b.paid_paise >= b.gross_paise ? "paid ✓" : `balance ${inr(b.gross_paise - b.paid_paise)}`} · {fmtDate(b.check_in)}→{fmtDate(b.check_out)}</div></div>
+        <div className="actions"><Status s={b.status} />
+          <label className="muted" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>Left <input type="datetime-local" value={leftVal} min={`${b.check_in}T00:00`} max={nowLocal} onChange={(e: any) => setLeft({ ...left, [b.id]: e.currentTarget.value })} /></label>
+          <Btn small kind="primary" onClick={() => act(b.id, "check-out", "Checked out ✓", { departed_at: atProperty(leftVal) })}>Check out</Btn></div>
+      </div>; })}
+    </Card>}
     <List title="Arrivals · today" rows={q.data.arrivals} verb="check-in" label="Check in" />
     <List title="Departures · today" rows={q.data.departures} verb="check-out" label="Check out" />
     <List title="In house" rows={q.data.in_house} verb="check-out" label="Check out" />

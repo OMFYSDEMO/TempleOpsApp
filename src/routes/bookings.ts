@@ -205,7 +205,7 @@ r.get("/frontdesk/today", requireCap("frontdesk"), async (c) => {
       (SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount_paise ELSE amount_paise END),0) FROM payments WHERE booking_id = b.id AND status != 'void') AS paid_paise,
       (SELECT COUNT(*) FROM guest_documents d WHERE d.booking_id = b.id AND d.deleted_at IS NULL) AS doc_count, b.guest_nationality, b.form_c_status
      FROM bookings b JOIN guests g ON g.id = b.guest_id JOIN channels ch ON ch.id = b.channel_id WHERE b.property_id = ? AND ${where} ORDER BY b.check_in`;
-  const [arrivals, late, departures, inHouse] = await Promise.all([
+  const [arrivals, late, departures, inHouse, overdue] = await Promise.all([
     all(c.env.DB, sql("b.check_in = ? AND b.status IN ('approved','provisional')"), p.id, today),
     // Stays that have already started (or end today) but were never checked in: a guest who came late,
     // or a check-in the desk forgot. Without this list they appear on My work but nowhere on the desk.
@@ -213,8 +213,11 @@ r.get("/frontdesk/today", requireCap("frontdesk"), async (c) => {
     all(c.env.DB, sql("b.check_in < ? AND b.status IN ('approved','provisional')"), p.id, today),
     all(c.env.DB, sql("b.check_out = ? AND b.status = 'checked_in'"), p.id, today),
     all(c.env.DB, sql("b.status = 'checked_in' AND b.check_out > ?"), p.id, today),
+    // Checked in but the check-out date has passed: the guest left and nobody checked them out. Without this list
+    // the stay is on no list at all and the desk cannot check it out.
+    all(c.env.DB, sql("b.status = 'checked_in' AND b.check_out < ?"), p.id, today),
   ]);
-  return c.json({ date: today, arrivals, late_arrivals: late, departures, in_house: inHouse });
+  return c.json({ date: today, arrivals, late_arrivals: late, departures, in_house: inHouse, overdue_departures: overdue });
 });
 
 r.post("/:id/check-in", requireCap("frontdesk"), async (c) => {
