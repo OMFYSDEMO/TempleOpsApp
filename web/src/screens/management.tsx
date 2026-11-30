@@ -141,7 +141,7 @@ const CHECKS: Record<string, { label: string; why: string; fix: string; screen: 
   refunds_to_pay: { label: "Approved refunds not yet paid", why: "make the transfer and record it", fix: "Approvals", screen: "appr" },
   unsettled_ota_stays: { label: "OTA stays not yet paid out", why: "match the channel's payout when it arrives", fix: "OTA payouts", screen: "payouts" },
   unreconciled_bank_lines: { label: "Bank lines not matched", why: "every bank line should match a record in the books", fix: "Smart Reconcile", screen: "recon" },
-  expenses_missing_bill_details: { label: "Expenses without bill details", why: "add the vendor and bill number for the accountant", fix: "Expenses", screen: "pexp" },
+  expenses_missing_bill_details: { label: "GST bills without bill details", why: "a bill with GST needs the vendor and bill number for the accountant (local bills without a number are fine)", fix: "Expenses", screen: "pexp" },
   stays_on_wrong_gst_slab: { label: "Stays taxed on the wrong GST slab", why: "amend the booking so GST follows the price charged", fix: "Reservations", screen: "resv" },
 };
 const itemName = (x: any): string | null => x.guest_name ?? x.description ?? x.summary ?? x.vendor_name ?? (x.external_ref ? `ref ${x.external_ref}` : null) ?? (x.category ? String(x.category).replace(/_/g, " ") : null);
