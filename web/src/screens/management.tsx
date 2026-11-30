@@ -183,7 +183,7 @@ function CloseSteps({ lock, period }: { lock: any; period: string }) {
 }
 
 export function RevenueOverview({ me }: { me: Me; refs: Ref }) {
-  const [period, setPeriod] = useState(thisPeriod());
+  const [period, setPeriod] = useState(hashPeriod() ?? thisPeriod());
   const q = useLoad(() => get(`/reports/revenue?period=${period}`), [period]);
   const close = useLoad(() => get(`/close/${period}`), [period]);
   const preclear = (ack: boolean) => run(async () => { const note = ack ? await askText("Carry the open checks into the close?", "Note for the accountant", { ok: "Hand to the accountant", body: "Checks marked “must be fixed” cannot be carried. The rest go to the accountant with your note." }) : null; if (ack && !note) return; await post(`/close/${period}/preclear`, ack ? { acknowledge: true, note } : {}); await close.reload(); }, "Pre-close cleared · handed to the CA");
@@ -196,7 +196,8 @@ export function RevenueOverview({ me }: { me: Me; refs: Ref }) {
     {close.data && <Card title={`Close ${period}`} sub="fix what must be fixed, then hand the month to the accountant">
       <CloseSteps lock={close.data.lock} period={period} />
       <CloseChecklist me={me} period={period} counts={close.data.exception_counts} />
-      {close.data.lock.status === "open" && <div className="actions end">{!close.data.clear && <Btn onClick={() => preclear(true)}>Carry the rest with a note</Btn>}<Btn kind="primary" disabled={!close.data.clear} title={close.data.clear ? undefined : "Every check must be clear, or carried with a note"} onClick={() => preclear(false)}>Hand to the accountant</Btn></div>}
+      {close.data.lock.status === "open" && !me.capabilities.includes("approvals") && <div className="sub">The revenue desk hands the month over from here; you lock it under Month close once they have.</div>}
+      {close.data.lock.status === "open" && me.capabilities.includes("approvals") && <div className="actions end">{!close.data.clear && <Btn onClick={() => preclear(true)}>Carry the rest with a note</Btn>}<Btn kind="primary" disabled={!close.data.clear} title={close.data.clear ? undefined : "Every check must be clear, or carried with a note"} onClick={() => preclear(false)}>Hand to the accountant</Btn></div>}
     </Card>}
   </>;
 }
@@ -361,7 +362,7 @@ function ChannelEdit({ c }: { c: any }) {
 }
 
 export function MonthClose({ me }: { me: Me; refs: Ref }) {
-  const [period, setPeriod] = useState(thisPeriod());
+  const [period, setPeriod] = useState(hashPeriod() ?? thisPeriod());
   const q = useLoad(() => get(`/close/${period}`), [period]);
   const lock = () => run(async () => { const r = await post(`/close/${period}/lock`); toast(`Locked · pack v${r.version} stored`); await q.reload(); });
   const unlock = async () => { const reason = await askText("Unlock this month?", "Reason", { ok: "Unlock", danger: true, body: "Re-locking creates a revised pack." }); if (reason) await run(async () => { const r = await post(`/close/${period}/unlock`, { reason }); if (r.warning) await tell("GST was already filed for this period", "The next lock produces a revised pack and an amendment will be needed."); await q.reload(); }, "Unlocked"); };
@@ -369,11 +370,15 @@ export function MonthClose({ me }: { me: Me; refs: Ref }) {
     <div className="pagehead"><h1>Month close <small>three steps each month; once locked, nobody can change the month without unlocking it</small></h1><MonthPick value={period} onChange={setPeriod} /></div>
     {!q.data ? <Loading error={q.error} /> : <>
       <Card><CloseSteps lock={q.data.lock} period={period} />
+        {q.data.lock.status === "open" && <div className="note amb" style={{ marginTop: "12px" }}>Waiting for the revenue desk: {period} is locked here once they finish the pre-close (Revenue overview → Hand to the accountant). Nothing to click until then.</div>}
         <div className="actions end">{q.data.lock.status === "precleared" && <Btn kind="primary" onClick={lock}>Lock {period}</Btn>}{["locked", "filed"].includes(q.data.lock.status) && <Btn kind="danger" onClick={unlock}>Unlock {period}</Btn>}</div></Card>
       <Card title="Checks before the close" sub={q.data.lock.status === "open" ? "the revenue desk fixes these, or carries them with a note" : "as they stand now"}><CloseChecklist me={me} period={period} counts={q.data.exception_counts} /></Card>
       <Card title="Statement packs" sub="the month's registers as files, kept for every version">{q.data.packs.length === 0 ? <Empty>The pack is made when the month is locked.</Empty> : q.data.packs.map((pk: any) => <div className="row" key={pk.id}><div><div>Pack v{pk.version}{pk.revised ? " · revised" : ""}</div><div className="sub">{fmtDateTime(pk.created_at)}</div></div><div className="actions">{Object.keys(JSON.parse(pk.keys_json)).map((f) => <a key={f} className="btn small" href={`/api/close/${period}/pack/${pk.version}/${f}`} download>{f}</a>)}</div></div>)}</Card></>}
   </>;
 }
+
+/** A month named in the link (#close?period=2026-10), so a My work item opens the month it is about. */
+const hashPeriod = () => { const v = new URLSearchParams(location.hash.split("?")[1] ?? "").get("period"); return v && /^\d{4}-\d{2}$/.test(v) ? v : null; };
 
 /** Month picker that sits beside a page title. */
 function MonthPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -381,7 +386,7 @@ function MonthPick({ value, onChange }: { value: string; onChange: (v: string) =
 }
 
 export function GstSheet({ me }: { me: Me; refs: Ref }) {
-  const [period, setPeriod] = useState(thisPeriod());
+  const [period, setPeriod] = useState(hashPeriod() ?? thisPeriod());
   const q = useLoad(() => get(`/close/${period}/gst`), [period]);
   const lock = useLoad(() => get(`/close/${period}`), [period]);
   const st = lock.data?.lock.status;

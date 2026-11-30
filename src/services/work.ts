@@ -141,8 +141,14 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
   const prev = previousPeriod(periodOf(today));
   const lock: any = (await all<any>(db, "SELECT status FROM period_locks WHERE property_id = ? AND period = ?", p.id, prev))[0];
   const cur = periodOf(today);
-  if (!lock || !["locked", "filed"].includes(lock.status)) { if (today >= `${cur}-05`) out.push(item("lock", `lock:${prev}`, `Lock ${prev} · the month is still ${lock?.status ?? "open"}`, "pre-close, then lock, so the books stop moving", "accountant", localIso(`${cur}-05`, "09:00"), "#close", now)); }
-  else if (lock.status === "locked" && today >= `${cur}-15`) out.push(item("file", `file:${prev}`, `File GST for ${prev}`, "the sheet is ready under GST filing sheet", "accountant", localIso(`${cur}-15`, "09:00"), "#gst", now));
+  // While the month is open the next step is the revenue desk's pre-close; only a pre-cleared month is the accountant's to lock.
+  if (!lock || !["locked", "filed"].includes(lock.status)) {
+    const precleared = lock?.status === "precleared";
+    if (today >= `${cur}-05`) out.push(item("lock", `lock:${prev}`, precleared ? `Lock ${prev} · pre-close done, ready to lock` : `Pre-close ${prev} · then the accountant locks it`,
+      precleared ? "lock the month so the books stop moving" : "clear or carry the checks, then hand the month to the accountant", precleared ? "accountant" : "revenue", localIso(`${cur}-05`, "09:00"),
+      precleared ? `#close?period=${prev}` : `#revdash?period=${prev}`, now));
+  }
+  else if (lock.status === "locked" && today >= `${cur}-15`) out.push(item("file", `file:${prev}`, `File GST for ${prev}`, "the sheet is ready under GST filing sheet", "accountant", localIso(`${cur}-15`, "09:00"), `#gst?period=${prev}`, now));
   return out;
 }
 
