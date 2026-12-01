@@ -29,48 +29,63 @@ describe("Commission slabs (Rs 8,000 + 8% up to 2L, 10% 2-3L, 12% above 3L)", ()
 
 describe("Sales salary", () => {
   beforeAll(seed);
-  const period = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 7);
+  const today = new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() + 5.5 * 3_600_000 - 86_400_000).toISOString().slice(0, 10);
+  const period = today.slice(0, 7);
+  /** A direct stay from yesterday to today, checked in and out, with `paidShare` of the bill collected. */
+  const stay = async (name: string, phone: string, room: string, paidShare: number) => {
+    const b = await ok("shaji", "POST", "/api/bookings", { guest_name: name, guest_phone: phone, channel_code: "direct", check_in: yesterday, check_out: today, rooms: [{ room_id: room, nightly_rate_paise: 600000 }] });
+    if (b.booking.status === "provisional") { const [a] = await sql("SELECT id FROM approvals WHERE ref_id = ? AND kind = 'booking'", b.booking.id); await ok("shaji", "POST", `/api/approvals/${a.id}/approve`, {}); }
+    const [bk] = await sql("SELECT gross_paise, room_total_paise FROM bookings WHERE id = ?", b.booking.id);
+    if (paidShare > 0) await ok("sindhu", "POST", "/api/payments", { booking_id: b.booking.id, method: "cash", amount_paise: Math.round(bk.gross_paise * paidShare) });
+    await ok("sindhu", "POST", `/api/bookings/${b.booking.id}/check-in`, {});
+    await ok("sindhu", "POST", `/api/bookings/${b.booking.id}/check-out`, {});
+    return { id: b.booking.id as string, gross: bk.gross_paise as number, room: bk.room_total_paise as number };
+  };
 
-  it("shows booked and completed direct revenue, pays commission on the booked figure, and lets the owner credit unassigned stays", async () => {
-    // Prachi books a direct stay this month (credited to her); the owner books one with nobody credited.
-    const mine = await ok("prachi", "POST", "/api/bookings", { guest_name: "Salary Guest", guest_phone: "9600000001", channel_code: "direct", check_in: "2027-06-01", check_out: "2027-06-03", rooms: [{ room_id: "loc_r1", nightly_rate_paise: 600000 }] });
-    const theirs = await ok("shaji", "POST", "/api/bookings", { guest_name: "Website Guest", guest_phone: "9600000002", channel_code: "direct", check_in: "2027-06-05", check_out: "2027-06-06", rooms: [{ room_id: "loc_r1", nightly_rate_paise: 600000 }] });
-    await sql("UPDATE bookings SET salesperson_id = NULL WHERE id = ?", theirs.booking.id);
-    const [{ room_total_paise: room }] = await sql("SELECT room_total_paise FROM bookings WHERE id = ?", mine.booking.id);
+  it("commission is on direct stays completed in the month, only on the money collected; a booking not yet stayed earns nothing", async () => {
+    const [prachi] = await sql("SELECT id FROM users WHERE email = 'bookings@meadowsvarkala.com'");
+    const paid = await stay("Paid Guest", "9600000001", "loc_r1", 1);
+    const half = await stay("Half Guest", "9600000002", "loc_r2", 0.5);
+    await sql("UPDATE bookings SET salesperson_id = ? WHERE id = ?", prachi.id, paid.id);
+    await sql("UPDATE bookings SET salesperson_id = NULL WHERE id = ?", half.id);
+    // A reservation for a later stay, paid in full, is not a sale this month.
+    const later = await ok("prachi", "POST", "/api/bookings", { guest_name: "Future Guest", guest_phone: "9600000003", channel_code: "direct", check_in: "2027-08-01", check_out: "2027-08-02", rooms: [{ room_id: "loc_r1", nightly_rate_paise: 600000 }] });
+    await ok("prachi", "POST", "/api/payments", { booking_id: later.booking.id, method: "upi", amount_paise: 100000, reference: "UPI-SAL" });
 
     const s = await ok("shaji", "GET", `/api/salary?period=${period}`);
-    const prachi = s.staff.find((x: any) => x.name === "Prachi");
-    expect(prachi.booked_paise).toBe(room);
-    expect(prachi.sales_paise).toBe(room);
-    expect(prachi.commission_paise).toBe(Math.round(room * 0.08));
-    expect(prachi.total_paise).toBe(800_000 + Math.round(room * 0.08));
-    expect(s.unassigned.map((x: any) => x.id)).toContain(theirs.booking.id);
+    const p = s.staff.find((x: any) => x.name === "Prachi");
+    expect(p.stays.map((x: any) => x.id)).toEqual([paid.id]);
+    expect(p.sales_paise).toBe(paid.room);
+    expect(p.commission_paise).toBe(Math.round(paid.room * 0.08));
+    expect(p.total_paise).toBe(800_000 + Math.round(paid.room * 0.08));
+    const h = s.unassigned.find((x: any) => x.id === half.id);
+    expect(h.collected_paise).toBe(Math.round(half.gross * 0.5));
+    expect(h.due_paise).toBe(half.gross - Math.round(half.gross * 0.5));
+    expect(h.commission_base_paise).toBe(Math.round((half.room * h.collected_paise) / half.gross));
 
-    // A salesperson sees only their own pay and cannot change the plan or credit stays.
+    // A salesperson sees only their own pay and cannot credit stays; the front desk sees none.
     const own = await ok("prachi", "GET", `/api/salary?period=${period}`);
     expect(own.staff.map((x: any) => x.name)).toEqual(["Prachi"]);
     expect(own.unassigned).toEqual([]);
-    expect((await api("prachi", "POST", "/api/salary/credit", { booking_id: theirs.booking.id, salesperson_id: prachi.user_id })).status).toBe(403);
+    expect((await api("prachi", "POST", "/api/salary/credit", { booking_id: half.id, salesperson_id: prachi.id })).status).toBe(403);
     expect((await api("sindhu", "GET", `/api/salary?period=${period}`)).status).toBe(403);
 
-    await ok("shaji", "POST", "/api/salary/credit", { booking_id: theirs.booking.id, salesperson_id: prachi.user_id });
+    // Credited, the half-paid stay counts only for what was collected.
+    await ok("shaji", "POST", "/api/salary/credit", { booking_id: half.id, salesperson_id: prachi.id });
     const after = (await ok("shaji", "GET", `/api/salary?period=${period}`)).staff.find((x: any) => x.name === "Prachi");
-    expect(after.booked.length).toBe(2);
-
-    // Cancelling a booking takes it out of the month's sales.
-    await ok("shaji", "POST", `/api/bookings/${theirs.booking.id}/cancel`, { reason: "test" });
-    expect((await ok("shaji", "GET", `/api/salary?period=${period}`)).staff.find((x: any) => x.name === "Prachi").booked.length).toBe(1);
+    expect(after.sales_paise).toBe(paid.room + h.commission_base_paise);
+    expect(after.due_paise).toBe(h.due_paise);
   });
 
-  it("the owner sets the plan, the basis and a salesperson's own base; the CA reads it", async () => {
-    expect((await api("shaji", "PUT", "/api/salary/plan", { base_paise: 800000, mode: "whole", basis: "booked", slabs: [{ upto_paise: 100, bp: 800 }, { upto_paise: 50, bp: 900 }, { upto_paise: null, bp: 1000 }] })).status).toBe(400);
-    await ok("shaji", "PUT", "/api/salary/plan", { base_paise: 900000, mode: "tiered", basis: "completed", slabs: [{ upto_paise: 2 * L, bp: 800 }, { upto_paise: 3 * L, bp: 1000 }, { upto_paise: null, bp: 1200 }] });
+  it("the owner sets the plan and a salesperson's own base; the CA reads it", async () => {
+    expect((await api("shaji", "PUT", "/api/salary/plan", { base_paise: 800000, mode: "whole", slabs: [{ upto_paise: 100, bp: 800 }, { upto_paise: 50, bp: 900 }, { upto_paise: null, bp: 1000 }] })).status).toBe(400);
+    await ok("shaji", "PUT", "/api/salary/plan", { base_paise: 900000, mode: "tiered", slabs: [{ upto_paise: 2 * L, bp: 800 }, { upto_paise: 3 * L, bp: 1000 }, { upto_paise: null, bp: 1200 }] });
     const s = await ok("ca", "GET", `/api/salary?period=${period}`);
-    expect(s.plan).toMatchObject({ base_paise: 900000, mode: "tiered", basis: "completed" });
+    expect(s.plan).toMatchObject({ base_paise: 900000, mode: "tiered" });
     const prachi = s.staff.find((x: any) => x.name === "Prachi");
-    expect(prachi.sales_paise).toBe(prachi.completed_paise);
     await ok("shaji", "PUT", `/api/salary/base/${prachi.user_id}`, { base_paise: 1000000 });
     expect((await ok("shaji", "GET", `/api/salary?period=${period}`)).staff.find((x: any) => x.name === "Prachi").base_paise).toBe(1000000);
-    expect((await api("ca", "PUT", "/api/salary/plan", { base_paise: 1, mode: "whole", basis: "booked", slabs: [{ upto_paise: null, bp: 100 }] })).status).toBe(403);
+    expect((await api("ca", "PUT", "/api/salary/plan", { base_paise: 1, mode: "whole", slabs: [{ upto_paise: null, bp: 100 }] })).status).toBe(403);
   });
 });
