@@ -151,6 +151,8 @@ export const CAN: Record<string, Role[]> = {
   ids_capture: ["property", "owner"],
   ids_view: ["sales", "property", "revenue", "owner"],
   form_c: ["sales", "revenue", "owner"],
+  // Sales salary: the owner and the CA see everyone's; a salesperson sees their own (enforced in the route).
+  salary: ["sales", "owner", "accountant"],
 };
 
 export function allowed(actor: Actor, cap: keyof typeof CAN): boolean {

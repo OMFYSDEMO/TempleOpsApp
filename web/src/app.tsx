@@ -9,6 +9,7 @@ import { Approvals, Payouts, Reconcile, RevenueOverview, OwnerDashboard, BankExp
 import { MyWork } from "./screens/work";
 import { GuestIds } from "./screens/ids";
 import { Marketing } from "./screens/marketing";
+import { Salary } from "./screens/salary";
 import { Login, ResetPassword, ChangePassword } from "./screens/auth";
 import { Icon } from "./icons";
 
@@ -42,6 +43,7 @@ const SCREENS: Screen[] = [
   { key: "close", label: "Month close", cap: "close", group: "Close & file", comp: MonthClose, icon: "lock" },
   { key: "gst", label: "GST filing sheet", cap: "gst", group: "Close & file", comp: GstSheet, icon: "percent" },
   { key: "audit", label: "Change log", cap: "audit", group: "Close & file", comp: AuditLog, icon: "history" },
+  { key: "salary", label: "Sales salary", cap: "salary", group: "Close & file", comp: Salary, icon: "banknote" },
 ];
 const LOCK: Record<string, string> = { sales: "Bookings & reservations only. Own unapproved entries editable. No P&L.", property: "Check-in/out, collections, tasks, petty cash. No P&L, no settings.", revenue: "Approves exceptions, payouts, reconciliation, pre-close. Revenue — not expense P&L.", owner: "Oversight + bank-paid expenses. Holds users, backups, final say.", accountant: "Locks months, files GST, reads the change log. No user admin." };
 const DEV_USERS = ["shajianandan@gmail.com", "bookings@meadowsvarkala.com", "meadowsvarkala@gmail.com", "trupti@truvic.co.in", "shubham.kandalkar@gmail.com"];
