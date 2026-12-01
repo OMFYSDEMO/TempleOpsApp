@@ -149,6 +149,15 @@ describe("Inbox automation", () => {
     expect((await sql("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ? AND status != 'void' AND amount_paise = 525000", bk.booking.id))[0].n).toBe(1);
   });
 
+  it("refuses the same payment on one booking under an unrelated number when it would overpay the stay", async () => {
+    const bk = await ok("shaji", "POST", "/api/bookings", { guest_name: "Double Entry", guest_phone: "9000000078", channel_code: "direct", check_in: "2027-11-10", check_out: "2027-11-11", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 650000 }] });
+    const [{ gross_paise: gross }] = await sql("SELECT gross_paise FROM bookings WHERE id = ?", bk.booking.id);
+    await ok("prachi", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: gross, reference: "669255158879" });
+    const again = await api("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: gross, reference: "10609000001102669135" });
+    expect(again.status).toBe(409);
+    expect(again.json.error).toMatch(/same payment/);
+  });
+
   it("matches a hand-made Airpay link payment (short order id) to the guest's stay by mobile number", async () => {
     const bk = await ok("prachi", "POST", "/api/bookings", { guest_name: "Link Payer", guest_phone: "919900011122", guest_email: "linkpayer@example.com", channel_code: "direct", check_in: "2027-10-07", check_out: "2027-10-09", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 577500 }, { room_id: "loc_r1", nightly_rate_paise: 577500 }] });
     const receipt = "INR 23100.00\n\nCollected Successfully\n\nPAYMENT DETAILS\nMerchant Name\tMeadows Varkala\nOrder ID\t1106499\nCustomer Name\tLINK PAYER\nEmail Id\tLINKPAYER@EXAMPLE.COM\nMobile No\t919900011122\nOrder Amount\tINR 23100.00\nSurcharge\tINR 0.00\nBilled Amount\tINR 23100.00\nAirpay Id\t2094560099\nhttps://nps.airpay.co.in/view.php?id=7";

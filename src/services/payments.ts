@@ -52,6 +52,17 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
     const twin = await airpayTwin(db, p.id, x.reference, x.amount_paise, receivedOn);
     if (twin) throw new HttpError(409, `this Airpay payment is already recorded (${twin.reference}, ${twin.received_on}): the STAAH Max email and Airpay's receipt are the same money`, { payment_id: twin.id });
   }
+  // The same gateway payment entered twice on one booking under unrelated numbers (a UPI reference by the desk, the
+  // STAAH Max number from the email): same amount within two days that would take the booking above its bill.
+  if (x.booking_id && (x.method === "airpay" || x.method === "upi")) {
+    const twin = await one<{ id: string; reference: string | null; received_on: string; over: number }>(db,
+      `SELECT p.id, p.reference, p.received_on,
+              (SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount_paise ELSE amount_paise END),0) FROM payments WHERE booking_id = b.id AND status != 'void') + ? - b.gross_paise AS over
+         FROM payments p JOIN bookings b ON b.id = p.booking_id
+        WHERE p.booking_id = ? AND p.status != 'void' AND p.kind != 'refund' AND p.method IN ('airpay','upi') AND p.amount_paise = ?
+          AND abs(julianday(p.received_on) - julianday(?)) <= 2 LIMIT 1`, x.amount_paise, x.booking_id, x.amount_paise, receivedOn);
+    if (twin && twin.over > 0) throw new HttpError(409, `this looks like the same payment already recorded on ${twin.received_on}${twin.reference ? ` (${twin.reference})` : ""}: it would take the booking above its bill`, { payment_id: twin.id });
+  }
   let guestId: string | null = x.guest_id ?? null;
   let kind: "advance" | "balance" = "balance";
   if (x.booking_id) {
