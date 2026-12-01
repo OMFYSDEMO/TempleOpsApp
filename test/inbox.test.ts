@@ -131,6 +131,24 @@ describe("Inbox automation", () => {
     expect((await sql("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ? AND status != 'void'", b2.booking.id))[0].n).toBe(1);
   });
 
+  it("does not take the same Airpay payment twice when the STAAH Max email gives the bare itinerary number and Airpay the order id", async () => {
+    const bk = await ok("shaji", "POST", "/api/bookings", { guest_name: "Twin Payer", guest_phone: "9000000077", channel_code: "direct", check_in: "2027-11-01", check_out: "2027-11-02", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 650000 }] });
+    // Airpay's receipt was recorded with its order id (itinerary + suffix).
+    await ok("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: 525000, reference: "10609000001104432890104" });
+    // The desk then confirms the STAAH Max card for the same money under the itinerary number: refused.
+    const again = await api("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: 525000, reference: "10609000001104432890" });
+    expect(again.status).toBe(409);
+    expect(again.json.error).toMatch(/already recorded/);
+    // A different amount on the same itinerary is a second payment and is taken.
+    await ok("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: 100000, reference: "10609000001104432890105" });
+    // The STAAH Max email arriving after Airpay's receipt is marked a duplicate by the inbox too.
+    const maxMail = { from: "noreply@mybookingsite.io", subject: "The Meadows Varkala - You have received payment through STAAH Max Online Payment",
+      text: `Property\tThe Meadows Varkala\nPAYMENT RECEIVED\t25 Nov 2026\nReference: 10609000001104432890\n\nDear The Meadows Varkala,\nYou have received payment through STAAH Max Online Payment of INR 5250.\n# PAYMENT DETAILS:\nEmail:\tguest@example.com\nContact Ph:\t+91 9000000077\nBOOKING DETAILS\nBooking Reference:\t1060900000110443\nGuest Name:\tTwin Payer\nRoom Type/Rate Plan:\tPremium Lawn View / Morning Bliss\nGuest Info:\t2 Adults / 0 Children\nStay Info:\t1 Nov 2027 to 2 Nov 2027 (1 night)\nAmount Paid:\tINR 5250.00\nKind Regards,\n\nSTAAH Team\nThe Meadows Varkala` };
+    const m = await ok("prachi", "POST", "/api/inbox/ingest", maxMail);
+    expect(m.status === "duplicate" || m.auto?.note === "already recorded").toBe(true);
+    expect((await sql("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ? AND status != 'void' AND amount_paise = 525000", bk.booking.id))[0].n).toBe(1);
+  });
+
   it("matches a hand-made Airpay link payment (short order id) to the guest's stay by mobile number", async () => {
     const bk = await ok("prachi", "POST", "/api/bookings", { guest_name: "Link Payer", guest_phone: "919900011122", guest_email: "linkpayer@example.com", channel_code: "direct", check_in: "2027-10-07", check_out: "2027-10-09", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 577500 }, { room_id: "loc_r1", nightly_rate_paise: 577500 }] });
     const receipt = "INR 23100.00\n\nCollected Successfully\n\nPAYMENT DETAILS\nMerchant Name\tMeadows Varkala\nOrder ID\t1106499\nCustomer Name\tLINK PAYER\nEmail Id\tLINKPAYER@EXAMPLE.COM\nMobile No\t919900011122\nOrder Amount\tINR 23100.00\nSurcharge\tINR 0.00\nBilled Amount\tINR 23100.00\nAirpay Id\t2094560099\nhttps://nps.airpay.co.in/view.php?id=7";

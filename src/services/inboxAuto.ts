@@ -7,7 +7,7 @@ import { splitInclusive } from "../domain/money";
 import type { ParsedEmail } from "../email/parsers";
 import { createBooking, cancelBooking, conflicts, gstPolicy } from "./bookings";
 import { notifyRole } from "./notify";
-import { recordPayment } from "./payments";
+import { recordPayment, airpayTwin } from "./payments";
 import { hashLine, proposeMatch } from "../domain/recon";
 import { candidatesFor } from "../routes/recon";
 import { addDays } from "../domain/dates";
@@ -198,7 +198,9 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       if (parsed.confidence !== "high" || !d.success) return { applied: false, note: "not a confirmed successful transaction" };
       // Already recorded under either number: the desk often types the Airpay Id rather than the order id. A STAAH Max
       // payment and Airpay's receipt for it share the order id, so whichever arrives second is a duplicate.
-      const dup = await one<{ id: string }>(db, "SELECT id FROM payments WHERE property_id = ? AND method = 'airpay' AND reference IN (?, ?) AND status != 'void'", property.id, String(d.order_id), String(d.airpay_id ?? d.order_id));
+      // Also under the other number: the STAAH Max email's itinerary number is the start of Airpay's order id.
+      const dup = await one<{ id: string }>(db, "SELECT id FROM payments WHERE property_id = ? AND method = 'airpay' AND reference IN (?, ?) AND status != 'void'", property.id, String(d.order_id), String(d.airpay_id ?? d.order_id))
+        ?? (d.amount_paise ? await airpayTwin(db, property.id, String(d.order_id), d.amount_paise, String(d.sent_at ?? todayIn(property.timezone)).slice(0, 10)) : null);
       if (dup) {
         const b = new Batch(db, actor);
         b.add("UPDATE inbox_items SET status = 'duplicate', payment_id = ?, auto_note = 'already recorded' WHERE id = ?", dup.id, item.id);

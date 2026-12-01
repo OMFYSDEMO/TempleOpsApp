@@ -48,6 +48,10 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
   if (!Number.isInteger(x.amount_paise) || x.amount_paise <= 0) throw new HttpError(400, "amount_paise must be a positive integer");
   const receivedOn = x.received_on ?? todayIn(p.timezone);
   await assertPeriodOpen(db, p.id, receivedOn);
+  if (x.method === "airpay" && x.reference) {
+    const twin = await airpayTwin(db, p.id, x.reference, x.amount_paise, receivedOn);
+    if (twin) throw new HttpError(409, `this Airpay payment is already recorded (${twin.reference}, ${twin.received_on}): the STAAH Max email and Airpay's receipt are the same money`, { payment_id: twin.id });
+  }
   let guestId: string | null = x.guest_id ?? null;
   let kind: "advance" | "balance" = "balance";
   if (x.booking_id) {
@@ -93,4 +97,19 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
   await b.run();
   const balance = x.booking_id ? (await loadBooking(db, p.id, x.booking_id)).gross_paise - (await paidOnBooking(db, x.booking_id)) : null;
   return { id: pid, duplicate: false as const, kind, fee_expense_id: feeId, balance_paise: balance };
+}
+
+/**
+ * The same Airpay payment under its other number. A STAAH Max email carries the itinerary number (10609000001104432890)
+ * and Airpay's receipt the order id, which is that number plus a suffix (10609000001104432890104): one starts with the
+ * other. Same amount within two days is the same money. (A second payment on the same itinerary gets a new suffix, so
+ * two Airpay receipts never collide; only the bare itinerary number matches either.)
+ */
+export async function airpayTwin(db: D1Database, propertyId: string, reference: string, amountPaise: number, onDate: string) {
+  const ref = reference.trim();
+  if (ref.length < 10) return null;
+  return one<{ id: string; reference: string; received_on: string }>(db,
+    `SELECT id, reference, received_on FROM payments WHERE property_id = ? AND method = 'airpay' AND status != 'void' AND amount_paise = ?
+       AND length(reference) >= 10 AND (reference = ? OR ? LIKE reference || '%' OR reference LIKE ? || '%')
+       AND abs(julianday(received_on) - julianday(?)) <= 2 LIMIT 1`, propertyId, amountPaise, ref, ref, ref, onDate);
 }
