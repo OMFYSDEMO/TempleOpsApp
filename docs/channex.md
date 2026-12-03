@@ -16,7 +16,7 @@ AVOS can run its OTA distribution through [Channex](https://channex.io). AVOS st
    Locally, put `CHANNEX_API_KEY=...` in `.dev.vars` (already git-ignored).
 2. **Flag and API host** in `wrangler.jsonc` → `env.production.vars`:
    - `CHANNEX_ENABLED: "1"`
-   - `CHANNEX_BASE_URL`: defaults to staging, `https://staging.channex.io/api/v1`. Test there first, then switch it to Channex's production API host.
+   - `CHANNEX_BASE_URL`: defaults to staging, `https://staging.channex.io/api/v1`. Test there first, then switch it to production: `https://app.channex.io/api/v1`.
 3. **Deploy.** Migration `0021_channex.sql` creates the tables.
 4. **Connect the property** (owner only; every `/api/channex` route answers 404 while the flag is off):
    ```http

@@ -66,7 +66,7 @@
         "EMAIL_FROM": "",
         "WORK_QUEUE_LIVE_SINCE": "2026-10-20T12:00:00Z",
         // Channex: set "1" to turn the sync on. CHANNEX_API_KEY is a secret: `npx wrangler secret put CHANNEX_API_KEY --env production`.
-        // Switch CHANNEX_BASE_URL to Channex's production API host once staging has been tested.
+        // Switch CHANNEX_BASE_URL to https://app.channex.io/api/v1 (production) once staging has been tested.
         "CHANNEX_ENABLED": "",
         "CHANNEX_BASE_URL": "https://staging.channex.io/api/v1"
       }
