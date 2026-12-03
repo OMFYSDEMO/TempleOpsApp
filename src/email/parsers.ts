@@ -1,7 +1,7 @@
 import { rupeesToPaise } from "../domain/money";
 import { parseLooseDate } from "../domain/dates";
 
-export const PARSER_VERSION = "2026-11-19a";
+export const PARSER_VERSION = "2026-12-03a";
 
 /** "Villa", "Entire villa", "Whole villa", "Full villa": the booking engine's name for all rooms together. */
 export const isWholeVilla = (roomName: unknown) => /^(the\s+)?(entire|whole|full|complete|exclusive)?\s*villa\b/i.test(String(roomName ?? "").trim());
@@ -179,7 +179,9 @@ export function parseSwiftbook(subject: string, body: string, year: number): Par
  * email and phone, the room type, check-in/out as "21 Oct 2026", "<guest> · 2 adults", Total and Amount Paid.
  * Channel is Direct; any online payment arrives separately as an Airpay email.
  */
-export function parseBookingEngine(subject: string, body: string, year: number): ParsedEmail {
+export function parseBookingEngine(subject: string, rawBody: string, year: number): ParsedEmail {
+  // The template puts zero-width joiners between "05", "Dec" and "2026": gone from HTML already, not from a text part.
+  const body = rawBody.replace(/[\u200b-\u200d\u2060\ufeff]/g, "");
   const status = (subject.match(/^\s*\((Confirmed|Cancelled|Canceled|Modified|Amended)\)/i)?.[1] ?? grab(body, /Booking ID\s*\n?\s*[0-9]{6,}\s*\n?\s*(Confirmed|Cancelled|Canceled|Modified)/i) ?? "").toLowerCase();
   const kind: ParsedEmail["kind"] = /cancel/.test(status) || /cancel/i.test(subject) ? "cancellation" : /modif|amend/.test(status) ? "modification" : "new_reservation";
   const ref = grab(subject, /Reservation\s*No\.?\s*:?\s*([0-9]{6,})/i) ?? grab(body, /Booking ID\s*\n?\s*([0-9]{6,})/i);
@@ -199,7 +201,26 @@ export function parseBookingEngine(subject: string, body: string, year: number):
   const totals = [...body.matchAll(/\n\s*Total\s*\n?\s*INR\s*([\d,]+\.?\d*)/gi)];
   const total = totals.length ? clean(totals[totals.length - 1][1]) : null;
   const paid = grab(body, /Amount Paid\s*\n?\s*INR\s*([\d,]+\.?\d*)/i);
+  // One block per room in the confirmation, each with its own Check-in / Check-out and its own Total (GST included).
+  // A guest may book different rooms for different nights in one reservation (Deluxe 5-6 Dec, Premium 6-8 Dec): each
+  // block is a segment. Names and ex-GST amounts come from the "Rooms" summary, in the same order.
+  const summary = [...roomsBlock.matchAll(/([A-Za-z][^\n\t]*?)\s*\n?\s*INR\s*([\d,]+\.?\d*)/g)].map((m) => ({ name: clean(m[1]), amount_paise: rupeesToPaise(m[2]) }));
+  const blocks = [...body.matchAll(new RegExp("Check[- ]?in\\s*\\n?\\s*" + dateRe.source + "[\\s\\S]*?Check[- ]?out\\s*\\n?\\s*" + dateRe.source, "gi"))];
+  const segments = blocks.map((m, i) => {
+    const after = body.slice((m.index ?? 0) + m[0].length, i + 1 < blocks.length ? blocks[i + 1].index : undefined);
+    const segTotal = after.match(/\n\s*Total\s*\n?\s*INR\s*([\d,]+\.?\d*)/i)?.[1];
+    const segTax = after.match(/(?:Goods\s*&\s*Services\s*Tax|GST)\s*\n?\s*INR\s*([\d,]+\.?\d*)/i)?.[1];
+    const segAdults = after.match(/(\d+)\s*adults?/i)?.[1];
+    return {
+      room_name: summary.length === blocks.length ? summary[i].name : null,
+      check_in: parseLooseDate(clean(m[1]).replace(/,/g, ""), year), check_out: parseLooseDate(clean(m[2]).replace(/,/g, ""), year),
+      total_incl_gst_paise: segTotal ? rupeesToPaise(segTotal) : null, gst_paise: segTax ? rupeesToPaise(segTax) : null,
+      room_paise: summary.length === blocks.length ? summary[i].amount_paise : null, adults: segAdults ? Number(segAdults) : null,
+    };
+  });
+  const multi = segments.length > 1 && segments.every((g) => g.room_name && g.check_in && g.check_out);
   const data = {
+    ...(multi ? { segments } : {}),
     channel: "Direct", collection_type: "direct", vendor: "booking engine", status_text: status || null,
     guest_name: guest, guest_email: email, guest_phone: phone, room_name: roomName ? clean(roomName).replace(/\s*INR\s*[\d,]+\.?\d*\s*$/i, "").trim() || null : null, rooms: Math.max(1, roomLines.length || 1),
     adults: adults ? Number(adults) : null, children: children ? Number(children) : null,

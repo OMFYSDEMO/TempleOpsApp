@@ -33,6 +33,8 @@ export interface RecordPaymentInput {
   fee_bp?: number;
   reference?: string | null;
   inbox_item_id?: string | null;
+  /** One gateway payment split across a reservation's linked bookings: the parts share its reference by design. */
+  split_part?: boolean;
 }
 
 /**
@@ -48,7 +50,7 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
   if (!Number.isInteger(x.amount_paise) || x.amount_paise <= 0) throw new HttpError(400, "amount_paise must be a positive integer");
   const receivedOn = x.received_on ?? todayIn(p.timezone);
   await assertPeriodOpen(db, p.id, receivedOn);
-  if (x.method === "airpay" && x.reference) {
+  if (x.method === "airpay" && x.reference && !x.split_part) {
     const twin = await airpayTwin(db, p.id, x.reference, x.amount_paise, receivedOn);
     if (twin) throw new HttpError(409, `this Airpay payment is already recorded (${twin.reference}, ${twin.received_on}): the STAAH Max email and Airpay's receipt are the same money`, { payment_id: twin.id });
   }

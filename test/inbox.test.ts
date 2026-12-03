@@ -399,6 +399,32 @@ describe("STAAH booking engine (website) confirmations", () => {
     expect((await sql("SELECT room_id FROM room_nights WHERE booking_id = ?", ing.booking_id))[0].room_id).toBe("loc_r2");
   });
 
+  it("different rooms on different nights: one linked booking per room, and the one Airpay payment split across them", async () => {
+    // The layout of a real confirmation (Deluxe 1 night, then Premium 2 nights), as the plain-text part reads.
+    const text = `The Meadows Varkala\nmeadowsvarkala@gmail.com\nBOOKING ID\n10609000001999990001\nConfirmed\nGUEST INFORMATION\nSplit Stay Guest\nsplit@example.com\n+91 9811100001\nDear Split Stay Guest ,\nGreetings from The Meadows !\n\nThank you for booking with us.\n\n` +
+      `Deluxe Private SitOut - MORNING BLISS\nComplimentary Wi-Fi\nDaily Set Breakfast\nCHECK-IN\n05\u200c Mar\u200c 2027\nETA 02\u200c:\u200c00\u200c PM\n→\t\nCHECK-OUT\n06\u200c Mar\u200c 2027\n12\u200c:\u200c00\u200c PM\nSplit Stay Guest · 2 adults\n05 Mar, 2027\tINR 5,000.00\nTaxes\nGoods & Services Tax\tINR 250.00\nTotal\tINR 5,250.00\nCancellation Policy\n  Room 1 :- • The guest shall be charged the total price if cancelled.\n` +
+      `Premium Lawn View - MORNING BLISS\nComplimentary Wi-Fi\nCHECK-IN\n06\u200c Mar\u200c 2027\nETA 02\u200c:\u200c00\u200c PM\n→\t\nCHECK-OUT\n08\u200c Mar\u200c 2027\n12\u200c:\u200c00\u200c PM\nSplit Stay Guest · 2 adults\n06 Mar, 2027\tINR 5,000.00\n07 Mar, 2027\tINR 5,000.00\nTaxes\nGoods & Services Tax\tINR 500.00\nTotal\tINR 10,500.00\nCancellation Policy\n  Room 1 :- • The guest shall be charged the total price if cancelled.\n` +
+      `ROOMS\nDeluxe Private SitOut\tINR 5,000.00\nPremium Lawn View\tINR 10,000.00\nSub Total\tINR 15,000.00\nTaxes\tINR 750.00\nTotal\tINR 15,750.00\nAmount Paid\tINR 15,750.00\nPayment received: INR 15,750.00 via AIRPAY\nTransaction ID: 2199999001\nWe are excited to host you !`;
+    const ing = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@mybookingsite.io", subject: "(Confirmed) Split Stay Guest Reservation No:10609000001999990001-The Meadows Varkala", text });
+    expect(ing.parsed.data.segments).toEqual([
+      expect.objectContaining({ room_name: "Deluxe Private SitOut", check_in: "2027-03-05", check_out: "2027-03-06", room_paise: 500000, total_incl_gst_paise: 525000 }),
+      expect.objectContaining({ room_name: "Premium Lawn View", check_in: "2027-03-06", check_out: "2027-03-08", room_paise: 1000000, total_incl_gst_paise: 1050000 }),
+    ]);
+    expect(ing.auto.what).toBe("booked");
+    const parts = await sql("SELECT b.id, b.external_ref, b.check_in, b.check_out, b.gross_paise, br.room_id, br.nightly_rate_paise FROM bookings b JOIN booking_rooms br ON br.booking_id = b.id WHERE b.external_ref LIKE '10609000001999990001%' ORDER BY b.check_in");
+    expect(parts).toEqual([
+      expect.objectContaining({ external_ref: "10609000001999990001", check_in: "2027-03-05", check_out: "2027-03-06", room_id: "loc_r1", nightly_rate_paise: 500000 }),
+      expect.objectContaining({ external_ref: "10609000001999990001-2", check_in: "2027-03-06", check_out: "2027-03-08", room_id: "loc_r2", nightly_rate_paise: 500000 }),
+    ]);
+    // Airpay's receipt (order id = reservation number + suffix) pays the first part what it owes and the rest to the next.
+    // (The test property has no GSTIN, so the parts carry no GST; the live property's would be 5,250 and 10,500.)
+    const rcpt = `INR 15750.00\nCollected Successfully\nOrder ID\n10609000001999990001206\nCustomer Name\nSPLIT STAY GUEST\nOrder Amount\nINR 15750.00\nAirpay Id\n2199999001\nhttps://nps.airpay.co.in/view.php?id=9`;
+    const a = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@airpay.co.in", subject: "Congratulations! Order ID 10609000001999990001206 Transaction is Successful", text: rcpt });
+    expect(a.auto.what).toBe("paid");
+    const paid = await sql("SELECT booking_id, SUM(amount_paise) AS s FROM payments WHERE booking_id IN (?, ?) AND status != 'void' GROUP BY booking_id ORDER BY s", parts[0].id, parts[1].id);
+    expect(paid).toEqual([{ booking_id: parts[0].id, s: parts[0].gross_paise }, { booking_id: parts[1].id, s: 1575000 - parts[0].gross_paise }]);
+  });
+
   it("two rooms in one confirmation: the booking total is the grand total, not the first room's line", async () => {
     // Each room line carries its own "Total"; the booking's Total comes last, after Sub Total.
     const two = html("179000000000777", "Two Rooms Guest", "Premium Lawn View", "21 Dec 2027", "22 Dec 2027", "5,292.00", "10,584.00")
