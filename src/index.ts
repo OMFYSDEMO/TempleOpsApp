@@ -19,6 +19,7 @@ import hooks from "./routes/hooks";
 import work from "./routes/work";
 import ids from "./routes/ids";
 import auth from "./routes/auth";
+import channex, { channexHook } from "./routes/channex";
 import { runCron } from "./cron";
 import { handleEmail } from "./email/handler";
 
@@ -34,6 +35,7 @@ app.get("/api/health", async (c) => {
   }
   return c.json(out, out.ok ? 200 : 503);
 });
+app.route("/hooks/channex", channexHook as unknown as Hono<AppEnv>);
 app.route("/hooks", hooks as unknown as Hono<AppEnv>);
 app.route("/api/auth", auth as unknown as Hono<AppEnv>);
 
@@ -54,6 +56,7 @@ api.route("/settlements", settlements);
 api.route("/recon", recon);
 api.route("/reports", reports);
 api.route("/close", close);
+api.route("/channex", channex);
 api.route("/", admin);
 app.route("/api", api);
 

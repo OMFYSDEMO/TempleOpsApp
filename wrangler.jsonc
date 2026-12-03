@@ -25,7 +25,10 @@
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": "",
     "DEV_USER_EMAIL": "",
-    "INBOX_PROPERTY_ID": "prop_meadows"
+    "INBOX_PROPERTY_ID": "prop_meadows",
+    // Channex channel manager: off until "1". The API key is a secret (.dev.vars locally), never a var.
+    "CHANNEX_ENABLED": "",
+    "CHANNEX_BASE_URL": "https://staging.channex.io/api/v1"
   },
 
   // Production: deploy with `npm run deploy` (= wrangler deploy --env production).
@@ -61,7 +64,11 @@
         // Password links use the address the request came in on (custom domain or workers.dev); set APP_URL only to pin one.
         "APP_URL": "",
         "EMAIL_FROM": "",
-        "WORK_QUEUE_LIVE_SINCE": "2026-10-20T12:00:00Z"
+        "WORK_QUEUE_LIVE_SINCE": "2026-10-20T12:00:00Z",
+        // Channex: set "1" to turn the sync on. CHANNEX_API_KEY is a secret: `npx wrangler secret put CHANNEX_API_KEY --env production`.
+        // Switch CHANNEX_BASE_URL to https://app.channex.io/api/v1 (production) once staging has been tested.
+        "CHANNEX_ENABLED": "",
+        "CHANNEX_BASE_URL": "https://staging.channex.io/api/v1"
       }
       // Password-reset emails: onboard a domain to Email Service (Compute → Email Service), then uncomment and set EMAIL_FROM:
       // "send_email": [{ "name": "EMAIL" }],

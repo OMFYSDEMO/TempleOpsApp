@@ -74,7 +74,7 @@ async function twinAlertLine(db: D1Database, propertyId: string, accountId: stri
     propertyId, accountId, String(d.on_date), signed, Number(d.balance_paise), String(d.at_time).slice(0, 5), d.reference ?? null);
 }
 
-async function automationActor(db: D1Database, propertyId: string): Promise<Actor | null> {
+export async function automationActor(db: D1Database, propertyId: string): Promise<Actor | null> {
   const u = await one<{ id: string; name: string }>(db, "SELECT id, name FROM users WHERE property_id = ? AND active = 1 ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'sales' THEN 1 ELSE 2 END, id LIMIT 1", propertyId);
   return u ? { id: u.id, property_id: propertyId, email: "inbox-automation", name: "Inbox automation", role: "owner", via: "automation" } : null;
 }
