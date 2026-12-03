@@ -7,6 +7,8 @@ import { reparseItem, recheckWaiting } from "./routes/inbox";
 import { runEscalations } from "./services/work";
 import { runIdArchive } from "./services/drive";
 import { runAutoInvoices } from "./services/invoices";
+import { runChannexSync } from "./services/channex/sync";
+import { channexEnabled } from "./services/channex/client";
 
 /**
  * Every few minutes: release expired holds and quotes, nudge the salesperson at 15 minutes,
@@ -56,5 +58,7 @@ export async function runCron(env: Env) {
     // Work queue: raise what has waited past its tolerance to the next role, once.
     try { await runEscalations(env, p, now); } catch (e) { console.error("work escalation failed", p.id, e); }
     if (b.size) await b.run();
+    // Channex (feature flag): OTA bookings in, availability and rates out. Its own errors are kept on channex_settings.
+    if (channexEnabled(env)) { try { await runChannexSync(env, p); } catch (e) { console.error("channex sync failed", p.id, e); } }
   }
 }

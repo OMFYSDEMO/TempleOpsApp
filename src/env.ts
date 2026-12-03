@@ -17,4 +17,8 @@ export interface Env {
   EMAIL_FROM?: string;          // verified sender, e.g. avos@shajianandan.com
   GOOGLE_CLIENT_ID?: string;    // OAuth web client for the Drive ID archive (secret)
   GOOGLE_CLIENT_SECRET?: string; // its client secret (secret)
+  CHANNEX_ENABLED?: string;     // feature flag: "1" turns the Channex channel-manager sync on (var)
+  CHANNEX_API_KEY?: string;     // Channex user API key (secret: wrangler secret put CHANNEX_API_KEY)
+  CHANNEX_BASE_URL?: string;    // Channex API base, default https://staging.channex.io/api/v1 (var)
+  CHANNEX_WEBHOOK_SECRET?: string; // key Channex sends on the booking webhook URL (?key=); falls back to HOOK_SECRET (secret)
 }
