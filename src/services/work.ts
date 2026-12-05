@@ -65,7 +65,8 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
        FROM bookings b JOIN guests g ON g.id = b.guest_id WHERE b.property_id = ? AND b.status = 'checked_in' AND b.check_out <= ? ORDER BY b.check_out`, p.id, today)) {
     const due = r.gross_paise - r.paid;
     if (r.check_out < today) out.push(item("overstay", `overstay:${r.id}`, `${r.name} was due out ${r.check_out} · still checked in`, due > 0 ? `balance ₹${(due / 100).toLocaleString("en-IN")}` : null, "property", localIso(r.check_out, "11:00"), "#desk", now));
-    else if (due > 0) out.push(item("departure", `departure:${r.id}`, `${r.name} leaves today · balance ₹${(due / 100).toLocaleString("en-IN")} to collect`, null, "property", localIso(r.check_out, "08:00"), "#desk", now));
+    // House rule: check-in from 14:00, check-out by 11:00. A balance is due by check-out: from 07:00, 4 h to collect.
+    else if (due > 0) out.push(item("departure", `departure:${r.id}`, `${r.name} leaves today · balance ₹${(due / 100).toLocaleString("en-IN")} to collect`, null, "property", localIso(r.check_out, "07:00"), "#desk", now));
   }
   // A stay that ended with money still owed (guest pays us: direct and pay-at-property) stays on the desk until
   // collected; past its tolerance it goes to the owner like any other desk item.

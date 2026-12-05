@@ -55,13 +55,15 @@ Take cash, see money beyond a booking's balance and what you recorded, edit an a
 
 ## Front desk and property · Sindhu
 
+**House rule: check-in from 2:00 PM, check-out by 11:00 AM.** The same times are on every booking confirmation, the website (STAAH) and the travel sites. Early check-in or late check-out only if the room allows, and may be charged.
+
 **Your screens:** My work, Front desk, Guest IDs, Payments, Guest invoices, Tasks, Expenses & petty cash, Availability. On the phone the **+** button at the bottom right captures an expense, a collection or a task in three taps.
 
 **What is on your My work**
 | Item | Allowed wait | What to do |
 |---|---|---|
 | Arrival not checked in | by 18:00 | Front desk → Check in (or No-show) |
-| Departure with a balance | by 12:00 | Collect, then Check out |
+| Departure with a balance | by 11:00 (check-out time) | Collect, then Check out |
 | Guest still checked in after check-out date | 1 h | Check out or tell sales to extend |
 | Checked-in stay with no ID proof | 2 h | Guest IDs → Take photo |
 | Open task | 24 h | Tasks → done |
