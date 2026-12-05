@@ -117,12 +117,14 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
  * and Airpay's receipt the order id, which is that number plus a suffix (10609000001104432890104): one starts with the
  * other. Same amount within two days is the same money. (A second payment on the same itinerary gets a new suffix, so
  * two Airpay receipts never collide; only the bare itinerary number matches either.)
+ * Prefixes are compared with substr, not LIKE: D1 refuses a LIKE pattern built from a long stored reference
+ * ("10609… · Airpay 2106367497 · part of Rs 15,750 …") as too complex, which stopped a payment being recorded.
  */
 export async function airpayTwin(db: D1Database, propertyId: string, reference: string, amountPaise: number, onDate: string) {
   const ref = reference.trim();
   if (ref.length < 10) return null;
   return one<{ id: string; reference: string; received_on: string }>(db,
     `SELECT id, reference, received_on FROM payments WHERE property_id = ? AND method = 'airpay' AND status != 'void' AND amount_paise = ?
-       AND length(reference) >= 10 AND (reference = ? OR ? LIKE reference || '%' OR reference LIKE ? || '%')
-       AND abs(julianday(received_on) - julianday(?)) <= 2 LIMIT 1`, propertyId, amountPaise, ref, ref, ref, onDate);
+       AND length(reference) >= 10 AND (reference = ? OR substr(?, 1, length(reference)) = reference OR substr(reference, 1, length(?)) = ?)
+       AND abs(julianday(received_on) - julianday(?)) <= 2 LIMIT 1`, propertyId, amountPaise, ref, ref, ref, ref, onDate);
 }
