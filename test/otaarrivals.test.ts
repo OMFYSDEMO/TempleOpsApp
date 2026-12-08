@@ -44,4 +44,12 @@ describe("Booking.com arrivals check", () => {
     const ing = await ok("prachi", "POST", "/api/inbox/ingest", mail([["5300000001", "Gone Guest", "9 Dec 2027", "10 Dec 2027"]]));
     expect(ing.auto.note).toMatch(/cancelled in AVOS but Booking.com still expects the guest/);
   });
+
+  it("reads the plain-text part, where the number is only in the reservation link and dates span lines", async () => {
+    const { parseInboundEmail } = await import("../src/email/parsers");
+    const text = "\n\n\nDear partner, \n \n Here is your daily summary of guest arrivals for The Meadows. It shows reservations with arrival dates of today and tomorrow.\n\n\n\nArriving today: 8 Dec 2026\n\n\n1 reservation\n\n\n\nReservation\n\nGuest name\n\nArrival\n\nDeparture\n\n\n\nhttps://admin.booking.com/hotel/hoteladmin/extranet_ng/manage/booking.html?res_id=5327696770&hotel_id=9685835&lang \n\nLakshmi Tejas M A\n\n8\nDec\n2026\n\n10\nDec\n2026\n\n\n\nTo view and manage all your reservations, https://admin.booking.com/hotel/hoteladmin/extranet_ng/manage/search_reservations.html?hotel_id=9685835&lang . \n \n Kind regards, \n The Booking.com team\n\nBooking.com\n\nOosterdokskade 163\n\n1011 DL Amsterdam\n\nThe Netherlands";
+    const p = parseInboundEmail("bookings@meadowsvarkala.com", "Fwd: Reservations with today's or tomorrow's arrival date for The Meadows", undefined, text, new Date("2026-12-08T01:00:00Z"));
+    expect(p).toMatchObject({ source: "bookingcom", kind: "arrivals_summary", confidence: "high" });
+    expect(p.data.arrivals).toEqual([{ ref: "5327696770", guest_name: "Lakshmi Tejas M A", check_in: "2026-12-08", check_out: "2026-12-10" }]);
+  });
 });

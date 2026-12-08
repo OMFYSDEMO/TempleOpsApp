@@ -1,7 +1,7 @@
 import { rupeesToPaise } from "../domain/money";
 import { parseLooseDate } from "../domain/dates";
 
-export const PARSER_VERSION = "2026-12-08a";
+export const PARSER_VERSION = "2026-12-08b";
 
 /** "Villa", "Entire villa", "Whole villa", "Full villa": the booking engine's name for all rooms together. */
 export const isWholeVilla = (roomName: unknown) => /^(the\s+)?(entire|whole|full|complete|exclusive)?\s*villa\b/i.test(String(roomName ?? "").trim());
@@ -377,12 +377,14 @@ export function parseYatra(subject: string, body: string, year: number): ParsedE
  */
 export function parseBookingComArrivals(subject: string, body: string, year: number): ParsedEmail {
   const date = "(\\d{1,2}\\s+[A-Za-z]{3,9}\\.?,?\\s+\\d{4})";
-  const row = new RegExp("(?:^|\\s)(\\d{9,12})\\s+([^\\n\\t]+?)\\s+" + date + "\\s+" + date, "g");
+  // The number is plain text in the HTML part, but only inside the reservation link ("…booking.html?res_id=5327696770&…")
+  // in the plain-text part; dates may be split over lines ("8\\nDec\\n2026").
+  const row = new RegExp("(?:res_id=(\\d{9,12})\\S*|(?:^|\\s)(\\d{9,12}))\\s+([^\\n\\t]+?)\\s+" + date + "\\s+" + date, "g");
   const arrivals: { ref: string; guest_name: string; check_in: string | null; check_out: string | null }[] = [];
   for (const m of body.matchAll(row)) {
-    const ref = m[1];
+    const ref = m[1] ?? m[2];
     if (arrivals.some((a) => a.ref === ref)) continue;
-    arrivals.push({ ref, guest_name: clean(m[2]), check_in: parseLooseDate(clean(m[3]).replace(/,/g, ""), year), check_out: parseLooseDate(clean(m[4]).replace(/,/g, ""), year) });
+    arrivals.push({ ref, guest_name: clean(m[3]), check_in: parseLooseDate(clean(m[4]).replace(/,/g, ""), year), check_out: parseLooseDate(clean(m[5]).replace(/,/g, ""), year) });
   }
   const none = /\b0 reservations?\b|no (?:guests|reservations) (?:are )?(?:arriving|expected)/i.test(body);
   const today = grab(body, new RegExp("Arriving today\\s*:?\\s*" + date, "i"));
