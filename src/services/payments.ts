@@ -33,6 +33,8 @@ export interface RecordPaymentInput {
   fee_bp?: number;
   reference?: string | null;
   inbox_item_id?: string | null;
+  /** One gateway payment split across a reservation's linked bookings: the parts share its reference by design. */
+  split_part?: boolean;
 }
 
 /**
@@ -48,6 +50,21 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
   if (!Number.isInteger(x.amount_paise) || x.amount_paise <= 0) throw new HttpError(400, "amount_paise must be a positive integer");
   const receivedOn = x.received_on ?? todayIn(p.timezone);
   await assertPeriodOpen(db, p.id, receivedOn);
+  if (x.method === "airpay" && x.reference && !x.split_part) {
+    const twin = await airpayTwin(db, p.id, x.reference, x.amount_paise, receivedOn);
+    if (twin) throw new HttpError(409, `this Airpay payment is already recorded (${twin.reference}, ${twin.received_on}): the STAAH Max email and Airpay's receipt are the same money`, { payment_id: twin.id });
+  }
+  // The same gateway payment entered twice on one booking under unrelated numbers (a UPI reference by the desk, the
+  // STAAH Max number from the email): same amount within two days that would take the booking above its bill.
+  if (x.booking_id && (x.method === "airpay" || x.method === "upi")) {
+    const twin = await one<{ id: string; reference: string | null; received_on: string; over: number }>(db,
+      `SELECT p.id, p.reference, p.received_on,
+              (SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount_paise ELSE amount_paise END),0) FROM payments WHERE booking_id = b.id AND status != 'void') + ? - b.gross_paise AS over
+         FROM payments p JOIN bookings b ON b.id = p.booking_id
+        WHERE p.booking_id = ? AND p.status != 'void' AND p.kind != 'refund' AND p.method IN ('airpay','upi') AND p.amount_paise = ?
+          AND abs(julianday(p.received_on) - julianday(?)) <= 2 LIMIT 1`, x.amount_paise, x.booking_id, x.amount_paise, receivedOn);
+    if (twin && twin.over > 0) throw new HttpError(409, `this looks like the same payment already recorded on ${twin.received_on}${twin.reference ? ` (${twin.reference})` : ""}: it would take the booking above its bill`, { payment_id: twin.id });
+  }
   let guestId: string | null = x.guest_id ?? null;
   let kind: "advance" | "balance" = "balance";
   if (x.booking_id) {
@@ -93,4 +110,21 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
   await b.run();
   const balance = x.booking_id ? (await loadBooking(db, p.id, x.booking_id)).gross_paise - (await paidOnBooking(db, x.booking_id)) : null;
   return { id: pid, duplicate: false as const, kind, fee_expense_id: feeId, balance_paise: balance };
+}
+
+/**
+ * The same Airpay payment under its other number. A STAAH Max email carries the itinerary number (10609000001104432890)
+ * and Airpay's receipt the order id, which is that number plus a suffix (10609000001104432890104): one starts with the
+ * other. Same amount within two days is the same money. (A second payment on the same itinerary gets a new suffix, so
+ * two Airpay receipts never collide; only the bare itinerary number matches either.)
+ * Prefixes are compared with substr, not LIKE: D1 refuses a LIKE pattern built from a long stored reference
+ * ("10609… · Airpay 2106367497 · part of Rs 15,750 …") as too complex, which stopped a payment being recorded.
+ */
+export async function airpayTwin(db: D1Database, propertyId: string, reference: string, amountPaise: number, onDate: string) {
+  const ref = reference.trim();
+  if (ref.length < 10) return null;
+  return one<{ id: string; reference: string; received_on: string }>(db,
+    `SELECT id, reference, received_on FROM payments WHERE property_id = ? AND method = 'airpay' AND status != 'void' AND amount_paise = ?
+       AND length(reference) >= 10 AND (reference = ? OR substr(?, 1, length(reference)) = reference OR substr(reference, 1, length(?)) = ?)
+       AND abs(julianday(received_on) - julianday(?)) <= 2 LIMIT 1`, propertyId, amountPaise, ref, ref, ref, ref, onDate);
 }

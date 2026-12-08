@@ -11,14 +11,14 @@ export function Approvals({ me, refs }: { me: Me; refs: Ref }) {
   const refunds = useLoad(() => get("/approvals?status=approved"), []);
   const decide = (id: string, verb: string, body?: unknown) => run(async () => { await post(`/approvals/${id}/${verb}`, body); await Promise.all([q.reload(), refunds.reload()]); }, verb === "approve" ? "Approved · audited" : "Returned");
   if (!q.data) return <Loading error={q.error} />;
-  const toPay = (refunds.data?.approvals ?? []).filter((a: any) => a.kind === "refund");
+  const toPay = (refunds.data?.approvals ?? []).filter((a: any) => a.kind === "refund" && !a.rf_paid_out);
   return <>
     <h1>Approvals <small>exceptions only — on-tariff bookings approve themselves</small></h1>
     {q.data.approvals.length === 0 ? <Empty>Nothing waiting. On-tariff bookings, parsed OTA reservations and settlements pass straight through, audited.</Empty> : q.data.approvals.map((a: any) => <Card key={a.id} tone="amb" title={<>{a.kind} · {a.summary}</>} sub={<>requested by {a.requested_name ?? "system"} · {fmtDateTime(a.created_at)} · {a.note ? `reason: ${a.note.replace(/_/g, " ")}` : ""}</>}>
       {a.kind === "refund" && a.rf_paid != null && <RefundDetail a={a} />}
       {a.amount_paise != null && <Row strong label={a.kind === "refund" ? "Refund to pay" : "Amount"} value={inr(a.amount_paise)} />}
       <div className="actions end"><Btn kind="danger" onClick={async () => { const note = await askText("Return to the desk", "Note for the person who asked", { ok: "Return" }); if (note) await decide(a.id, "return", { note }); }}>Return</Btn><Btn kind="primary" onClick={() => decide(a.id, "approve", {})}>Approve</Btn></div></Card>)}
-    {me.actor.role === "owner" && toPay.length > 0 && <Card title="Refunds approved · make the bank transfer and record it"><BankPick accounts={refs.accounts} value={refundBank} onChange={setRefundBank} label="Refund paid from" />{toPay.map((a: any) => <div className="row" key={a.id}><div><div>{a.summary}</div><div className="sub">approved {fmtDateTime(a.decided_at)}{a.rf_payee ? <> · pay <b>{a.rf_payee}</b> · A/c <b className="num">{a.rf_account}</b> · IFSC <b>{a.rf_ifsc}</b>{a.rf_bank ? ` · ${a.rf_bank}` : ""}</> : " · no bank details on file: get them before paying"}</div></div><div className="actions"><b className="num">{inr(a.amount_paise)}</b><Btn small kind="primary" onClick={async () => { const r = await askText("Record the refund transfer", "NEFT/UPI reference", { ok: "Record" }); if (r) await run(async () => { const res = await post(`/approvals/refunds/${a.id}/pay`, { reference: r, account_id: refundBank || undefined }); if (res.invoice_to_credit) { await post(`/invoices/${res.invoice_to_credit.id}/credit-notes`, { reason: "refund on cancellation", total_paise: res.invoice_to_credit.suggested_total_paise, refund_payment_id: res.id }); toast("Refund recorded · credit note issued"); } else toast("Refund recorded"); await refunds.reload(); }); }}>Record transfer</Btn></div></div>)}</Card>}
+    {me.actor.role === "owner" && toPay.length > 0 && <Card title="Refunds approved · make the bank transfer and record it"><BankPick accounts={refs.accounts} value={refundBank} onChange={setRefundBank} label="Refund paid from" />{toPay.map((a: any) => <div className="row" key={a.id}><div><div>{a.summary}</div><RefundMoney a={a} /><div className="sub">approved {fmtDateTime(a.decided_at)}{a.rf_payee ? <> · pay <b>{a.rf_payee}</b> · A/c <b className="num">{a.rf_account}</b> · IFSC <b>{a.rf_ifsc}</b>{a.rf_bank ? ` · ${a.rf_bank}` : ""}</> : " · no bank details on file: get them before paying"}</div></div><div className="actions"><b className="num">{inr(a.amount_paise)}</b><Btn small kind="primary" onClick={async () => { const r = await askText("Record the refund transfer", "NEFT/UPI reference", { ok: "Record" }); if (r) await run(async () => { const res = await post(`/approvals/refunds/${a.id}/pay`, { reference: r, account_id: refundBank || undefined }); if (res.invoice_to_credit) { await post(`/invoices/${res.invoice_to_credit.id}/credit-notes`, { reason: "refund on cancellation", total_paise: res.invoice_to_credit.suggested_total_paise, refund_payment_id: res.id }); toast("Refund recorded · credit note issued"); } else toast("Refund recorded"); await refunds.reload(); }); }}>Record transfer</Btn></div></div>)}</Card>}
     <Card title="Recent decisions · audit trail">{q.data.recent.length === 0 ? <Empty>None yet.</Empty> : q.data.recent.map((a: any) => <div className="row" key={a.id}><div><div>{a.summary}</div><div className="sub">{a.decided_name} · {fmtDateTime(a.decided_at)}{a.note ? ` · ${a.note}` : ""}</div></div><Status s={a.status} /></div>)}</Card>
   </>;
 }
@@ -28,6 +28,7 @@ const RF_REASON: Record<string, string> = { guest_cancelled: "Guest cancelled", 
 /** What the revenue desk needs to approve a refund: why, what was received after charges, the policy, and where it goes. */
 function RefundDetail({ a }: { a: any }) {
   return <div className="sub" style={{ margin: "6px 0" }}>
+    <RefundMoney a={a} />
     <Row label="Reason" value={`${RF_REASON[a.rf_reason] ?? a.rf_reason}${a.rf_note ? `: ${a.rf_note}` : ""}${a.rf_days != null ? ` · ${a.rf_days} days before arrival` : ""}`} />
     <Row label="Guest paid" value={inr(a.rf_paid)} />
     <Row label="Less gateway and card-machine charges" value={`− ${inr(a.rf_charges)}`} />
@@ -35,6 +36,23 @@ function RefundDetail({ a }: { a: any }) {
     <Row label="Cancellation policy allows" value={inr(a.rf_policy)} />
     {a.rf_above && <Row label="Above policy because" value={a.rf_above} />}
     {a.rf_payee && <Row label="Pay to" value={`${a.rf_payee} · A/c ${a.rf_account} · IFSC ${a.rf_ifsc}${a.rf_bank ? ` · ${a.rf_bank}` : ""}`} />}
+  </div>;
+}
+
+const PAID_BY: Record<string, string> = { upi: "UPI to bank", bank: "Bank transfer", card: "Card machine", airpay: "Airpay (gateway)", cash: "Cash" };
+
+/**
+ * How the guest paid and what the gateway or card machine kept, shown first and loud: a QR or link payment through
+ * Airpay loses its charges before it reaches the bank, so refunding the full amount paid costs Meadows the difference.
+ */
+function RefundMoney({ a }: { a: any }) {
+  const how = a.rf_methods ? String(a.rf_methods).split(",").map((m: string) => PAID_BY[m] ?? m).join(" + ") : "not recorded";
+  const known = a.rf_net != null;
+  const over = known && a.amount_paise > a.rf_net ? a.amount_paise - a.rf_net : 0;
+  const tone = over > 0 ? "bad" : known && a.rf_charges > 0 ? "amb" : "";
+  return <div className={`note ${tone}`} style={{ margin: "6px 0" }}>
+    <div>Paid by <b>{how}</b>{known ? <>{a.rf_charges > 0 ? <> · charges kept <b className="num">{inr(a.rf_charges)}</b></> : " · no charges"} · Meadows received <b className="num">{inr(a.rf_net)}</b></> : null}</div>
+    {over > 0 && <div><b>Refund is {inr(over)} more than Meadows received</b>{a.rf_above ? ` · ${a.rf_above}` : ""}</div>}
   </div>;
 }
 
@@ -106,7 +124,7 @@ export function Reconcile({ me, refs }: { me: Me; refs: Ref }) {
     {!q.data ? <Loading error={q.error} /> : q.data.lines.length === 0 ? <Empty>No statement lines in {period}.</Empty> : <>
       <div className="actions end"><Btn kind="primary" disabled={!q.data.stats.proposed} onClick={acceptAll}>Accept all proposed ({q.data.stats.proposed})</Btn></div>
       {q.data.lines.map((l: any) => <Card key={l.id} tone={l.status === "matched" ? "ok" : l.status === "proposed" ? "amb" : l.status === "unmatched" ? "bad" : undefined} title={<>{l.description} <Status s={l.status} /></>} sub={<>{fmtDate(l.on_date)}{l.tier != null ? ` · ${tierLabel(l.tier)}` : ""}{l.match ? ` · ${l.match.label}` : ""}{l.match?.implied_fee_bp != null ? ` · implied fee ${(l.match.implied_fee_bp / 100).toFixed(2)}% (variance ${inr(l.match.variance_paise)} vs contracted)` : ""}{l.match?.stays ? ` · ${l.match.stays.length} stay(s)${l.match.partial ? " (subset)" : ""}` : ""}{l.reason ? ` · carried: ${l.reason}` : ""}</>} actions={<b className="num">{inr(l.amount_paise)}</b>}>
-        <div className="actions end">{l.status === "proposed" && <Btn small kind="primary" onClick={() => run(async () => { await post("/recon/accept", { line_ids: [l.id] }); await q.reload(); }, "Accepted")}>Accept</Btn>}{l.status === "unmatched" && <Btn small onClick={async () => { const reason = await askText("Explain or carry forward", "Reason", { ok: "Carry" }); if (reason) await run(async () => { await post(`/recon/${l.id}/carry`, { reason }); await q.reload(); }, "Carried"); }}>Explain / carry</Btn>}{l.status === "unmatched" && <Btn small onClick={async () => { const id = await askText("Match manually", "Record id (payment, transfer, settlement or expense)", { ok: "Next" }); const kind = id && await askText("What kind of record is it?", "payment, transfer, settlement or expense", { ok: "Propose match" }); if (id && kind) await run(async () => { await post(`/recon/${l.id}/match`, { kind, id }); await q.reload(); }, "Proposed · accept to write"); }}>Match manually</Btn>}{l.status === "matched" && <Btn small kind="danger" onClick={() => run(async () => { await post(`/recon/${l.id}/unmatch`); await q.reload(); }, "Unmatched")}>Unmatch</Btn>}</div></Card>)}</>}
+        <div className="actions end">{l.status === "proposed" && <Btn small kind="primary" onClick={() => run(async () => { await post("/recon/accept", { line_ids: [l.id] }); await q.reload(); }, "Accepted")}>Accept</Btn>}{l.status === "unmatched" && <Btn small onClick={async () => { const reason = await askText("Explain or carry forward", "Reason", { ok: "Carry" }); if (reason) await run(async () => { await post(`/recon/${l.id}/carry`, { reason }); await q.reload(); }, "Carried"); }}>Explain / carry</Btn>}{l.status === "unmatched" && <Btn small onClick={async () => { const kind = (await askText("Match manually: what kind of record?", "payment, transfer, settlement or expense", { ok: "Next" }))?.trim().toLowerCase(); const id = kind && await askText(`Which ${kind}?`, "its reference (UTR, UPI number, payout ref) or record id", { ok: "Propose match" }); if (id && kind) await run(async () => { await post(`/recon/${l.id}/match`, { kind, id }); await q.reload(); }, "Proposed · accept to write"); }}>Match manually</Btn>}{l.status === "matched" && <Btn small kind="danger" onClick={() => run(async () => { await post(`/recon/${l.id}/unmatch`); await q.reload(); }, "Unmatched")}>Unmatch</Btn>}</div></Card>)}</>}
   </>;
 }
 
@@ -123,7 +141,7 @@ const CHECKS: Record<string, { label: string; why: string; fix: string; screen: 
   refunds_to_pay: { label: "Approved refunds not yet paid", why: "make the transfer and record it", fix: "Approvals", screen: "appr" },
   unsettled_ota_stays: { label: "OTA stays not yet paid out", why: "match the channel's payout when it arrives", fix: "OTA payouts", screen: "payouts" },
   unreconciled_bank_lines: { label: "Bank lines not matched", why: "every bank line should match a record in the books", fix: "Smart Reconcile", screen: "recon" },
-  expenses_missing_bill_details: { label: "Expenses without bill details", why: "add the vendor and bill number for the accountant", fix: "Expenses", screen: "pexp" },
+  expenses_missing_bill_details: { label: "GST bills without bill details", why: "a bill with GST needs the vendor and bill number for the accountant (local bills without a number are fine)", fix: "Expenses", screen: "pexp" },
   stays_on_wrong_gst_slab: { label: "Stays taxed on the wrong GST slab", why: "amend the booking so GST follows the price charged", fix: "Reservations", screen: "resv" },
 };
 const itemName = (x: any): string | null => x.guest_name ?? x.description ?? x.summary ?? x.vendor_name ?? (x.external_ref ? `ref ${x.external_ref}` : null) ?? (x.category ? String(x.category).replace(/_/g, " ") : null);
@@ -165,7 +183,7 @@ function CloseSteps({ lock, period }: { lock: any; period: string }) {
 }
 
 export function RevenueOverview({ me }: { me: Me; refs: Ref }) {
-  const [period, setPeriod] = useState(thisPeriod());
+  const [period, setPeriod] = useState(hashPeriod() ?? thisPeriod());
   const q = useLoad(() => get(`/reports/revenue?period=${period}`), [period]);
   const close = useLoad(() => get(`/close/${period}`), [period]);
   const preclear = (ack: boolean) => run(async () => { const note = ack ? await askText("Carry the open checks into the close?", "Note for the accountant", { ok: "Hand to the accountant", body: "Checks marked “must be fixed” cannot be carried. The rest go to the accountant with your note." }) : null; if (ack && !note) return; await post(`/close/${period}/preclear`, ack ? { acknowledge: true, note } : {}); await close.reload(); }, "Pre-close cleared · handed to the CA");
@@ -178,7 +196,8 @@ export function RevenueOverview({ me }: { me: Me; refs: Ref }) {
     {close.data && <Card title={`Close ${period}`} sub="fix what must be fixed, then hand the month to the accountant">
       <CloseSteps lock={close.data.lock} period={period} />
       <CloseChecklist me={me} period={period} counts={close.data.exception_counts} />
-      {close.data.lock.status === "open" && <div className="actions end">{!close.data.clear && <Btn onClick={() => preclear(true)}>Carry the rest with a note</Btn>}<Btn kind="primary" disabled={!close.data.clear} title={close.data.clear ? undefined : "Every check must be clear, or carried with a note"} onClick={() => preclear(false)}>Hand to the accountant</Btn></div>}
+      {close.data.lock.status === "open" && !me.capabilities.includes("approvals") && <div className="sub">The revenue desk hands the month over from here; you lock it under Month close once they have.</div>}
+      {close.data.lock.status === "open" && me.capabilities.includes("approvals") && <div className="actions end">{!close.data.clear && <Btn onClick={() => preclear(true)}>Carry the rest with a note</Btn>}<Btn kind="primary" disabled={!close.data.clear} title={close.data.clear ? undefined : "Every check must be clear, or carried with a note"} onClick={() => preclear(false)}>Hand to the accountant</Btn></div>}
     </Card>}
   </>;
 }
@@ -343,7 +362,7 @@ function ChannelEdit({ c }: { c: any }) {
 }
 
 export function MonthClose({ me }: { me: Me; refs: Ref }) {
-  const [period, setPeriod] = useState(thisPeriod());
+  const [period, setPeriod] = useState(hashPeriod() ?? thisPeriod());
   const q = useLoad(() => get(`/close/${period}`), [period]);
   const lock = () => run(async () => { const r = await post(`/close/${period}/lock`); toast(`Locked · pack v${r.version} stored`); await q.reload(); });
   const unlock = async () => { const reason = await askText("Unlock this month?", "Reason", { ok: "Unlock", danger: true, body: "Re-locking creates a revised pack." }); if (reason) await run(async () => { const r = await post(`/close/${period}/unlock`, { reason }); if (r.warning) await tell("GST was already filed for this period", "The next lock produces a revised pack and an amendment will be needed."); await q.reload(); }, "Unlocked"); };
@@ -351,11 +370,15 @@ export function MonthClose({ me }: { me: Me; refs: Ref }) {
     <div className="pagehead"><h1>Month close <small>three steps each month; once locked, nobody can change the month without unlocking it</small></h1><MonthPick value={period} onChange={setPeriod} /></div>
     {!q.data ? <Loading error={q.error} /> : <>
       <Card><CloseSteps lock={q.data.lock} period={period} />
+        {q.data.lock.status === "open" && <div className="note amb" style={{ marginTop: "12px" }}>Waiting for the revenue desk: {period} is locked here once they finish the pre-close (Revenue overview → Hand to the accountant). Nothing to click until then.</div>}
         <div className="actions end">{q.data.lock.status === "precleared" && <Btn kind="primary" onClick={lock}>Lock {period}</Btn>}{["locked", "filed"].includes(q.data.lock.status) && <Btn kind="danger" onClick={unlock}>Unlock {period}</Btn>}</div></Card>
       <Card title="Checks before the close" sub={q.data.lock.status === "open" ? "the revenue desk fixes these, or carries them with a note" : "as they stand now"}><CloseChecklist me={me} period={period} counts={q.data.exception_counts} /></Card>
       <Card title="Statement packs" sub="the month's registers as files, kept for every version">{q.data.packs.length === 0 ? <Empty>The pack is made when the month is locked.</Empty> : q.data.packs.map((pk: any) => <div className="row" key={pk.id}><div><div>Pack v{pk.version}{pk.revised ? " · revised" : ""}</div><div className="sub">{fmtDateTime(pk.created_at)}</div></div><div className="actions">{Object.keys(JSON.parse(pk.keys_json)).map((f) => <a key={f} className="btn small" href={`/api/close/${period}/pack/${pk.version}/${f}`} download>{f}</a>)}</div></div>)}</Card></>}
   </>;
 }
+
+/** A month named in the link (#close?period=2026-10), so a My work item opens the month it is about. */
+const hashPeriod = () => { const v = new URLSearchParams(location.hash.split("?")[1] ?? "").get("period"); return v && /^\d{4}-\d{2}$/.test(v) ? v : null; };
 
 /** Month picker that sits beside a page title. */
 function MonthPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -363,7 +386,7 @@ function MonthPick({ value, onChange }: { value: string; onChange: (v: string) =
 }
 
 export function GstSheet({ me }: { me: Me; refs: Ref }) {
-  const [period, setPeriod] = useState(thisPeriod());
+  const [period, setPeriod] = useState(hashPeriod() ?? thisPeriod());
   const q = useLoad(() => get(`/close/${period}/gst`), [period]);
   const lock = useLoad(() => get(`/close/${period}`), [period]);
   const st = lock.data?.lock.status;

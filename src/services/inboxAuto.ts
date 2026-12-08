@@ -7,7 +7,7 @@ import { splitInclusive } from "../domain/money";
 import type { ParsedEmail } from "../email/parsers";
 import { createBooking, cancelBooking, conflicts, gstPolicy } from "./bookings";
 import { notifyRole } from "./notify";
-import { recordPayment } from "./payments";
+import { recordPayment, airpayTwin } from "./payments";
 import { hashLine, proposeMatch } from "../domain/recon";
 import { candidatesFor } from "../routes/recon";
 import { addDays } from "../domain/dates";
@@ -129,6 +129,42 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       if (checkOut < todayIn(property.timezone)) return { applied: false, note: "stay is in the past" };
       const channel = await resolveChannel(db, property.id, parsed);
       if (!channel) return { applied: false, note: `channel "${d.channel ?? "?"}" is not set up: pick it by hand or add it under Settings` };
+      // Different rooms on different nights in one reservation: one booking per room block, linked by the reference
+      // (the first carries it, the next "<ref>-2", "<ref>-3"), each at its own amount. All rooms are checked first.
+      const segs: any[] = Array.isArray(d.segments) ? d.segments : [];
+      if (segs.length > 1 && !segs.every((g) => g.check_in === segs[0].check_in && g.check_out === segs[0].check_out)) {
+        const plan: { seg: any; roomId: string; nights: number }[] = [];
+        for (const g of segs) {
+          if (!(String(g.check_in) < String(g.check_out))) return { applied: false, note: `room "${g.room_name}" has no stay in its dates: book by hand` };
+          const free = await freeRoomsOfType(db, property.id, g.room_name, String(g.check_in), String(g.check_out));
+          if (!free.typeKnown) return { applied: false, note: `room type "${g.room_name}" does not match a room: pick the room(s) by hand` };
+          const open = free.ids.filter((id) => !plan.some((p) => p.roomId === id && p.seg.check_in < g.check_out && g.check_in < p.seg.check_out));
+          if (!open.length) return { applied: false, note: `${g.room_name} is not free ${g.check_in} → ${g.check_out}: possible overbooking, pick by hand` };
+          plan.push({ seg: g, roomId: open[0], nights: Math.max(1, Math.round((Date.parse(g.check_out) - Date.parse(g.check_in)) / 86_400_000)) });
+        }
+        const ids: string[] = [];
+        for (const [i, pl] of plan.entries()) {
+          const g = pl.seg;
+          const exGst = g.room_paise ?? (g.total_incl_gst_paise != null ? Number(g.total_incl_gst_paise) - Number(g.gst_paise ?? 0) : null);
+          if (exGst == null) return { applied: false, note: `no amount for ${g.room_name}: book by hand` };
+          const ref = item.external_ref ? (i === 0 ? item.external_ref : `${item.external_ref}-${i + 1}`) : null;
+          const res = await createBooking(db, actor, property, {
+            guest: { name: String(d.guest_name), phone: d.guest_phone ?? null, email: d.guest_email ?? null },
+            channelCode: channel.code, externalRef: ref, checkIn: String(g.check_in), checkOut: String(g.check_out),
+            rooms: [{ roomId: pl.roomId, nightlyRatePaise: Math.round(Number(exGst) / pl.nights) }],
+            inboxItemId: item.id, isOta: false, adults: g.adults ?? d.adults ?? undefined, children: d.children ?? undefined,
+            notes: `auto-booked from ${item.source} email: ${item.subject} · part ${i + 1} of ${plan.length} (${g.room_name}, ${g.check_in} → ${g.check_out})`,
+          });
+          ids.push(res.id);
+        }
+        const b = new Batch(db, actor);
+        b.add("UPDATE inbox_items SET status = 'approved', booking_id = ?, auto_applied = 1, auto_note = ?, reviewed_at = ? WHERE id = ?", ids[0], `${ids.length} rooms on different dates: booked as ${ids.length} linked bookings`, nowIso(), item.id);
+        b.audit("inbox.auto_book", "inbox_item", item.id, { status: "pending" }, { status: "approved", booking_ids: ids, parts: plan.map((p) => ({ room: p.roomId, check_in: p.seg.check_in, check_out: p.seg.check_out })) });
+        await notifyRole(b, property.id, "sales", "inbox_auto_booked", `${d.guest_name} · ${plan.length} rooms on different dates booked from ${item.source}`, { kind: "booking", id: ids[0] });
+        await notifyRole(b, property.id, "property", "inbox_auto_booked", `${d.guest_name} arrives ${plan[0].seg.check_in} (room change on ${plan[1].seg.check_in}, from email)`, { kind: "booking", id: ids[0] });
+        await b.run();
+        return { applied: true, what: "booked", id: ids[0] };
+      }
       const villa = isWholeVilla(d.room_name);
       const roomCount = (await all<{ n: number }>(db, "SELECT COUNT(*) AS n FROM locations WHERE property_id = ? AND kind = 'room' AND active = 1", property.id))[0]?.n ?? 0;
       // One entry per room type the email lists (STAAH repeats a block per type); a single type is the old shape.
@@ -198,7 +234,9 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       if (parsed.confidence !== "high" || !d.success) return { applied: false, note: "not a confirmed successful transaction" };
       // Already recorded under either number: the desk often types the Airpay Id rather than the order id. A STAAH Max
       // payment and Airpay's receipt for it share the order id, so whichever arrives second is a duplicate.
-      const dup = await one<{ id: string }>(db, "SELECT id FROM payments WHERE property_id = ? AND method = 'airpay' AND reference IN (?, ?) AND status != 'void'", property.id, String(d.order_id), String(d.airpay_id ?? d.order_id));
+      // Also under the other number: the STAAH Max email's itinerary number is the start of Airpay's order id.
+      const dup = await one<{ id: string }>(db, "SELECT id FROM payments WHERE property_id = ? AND method = 'airpay' AND reference IN (?, ?) AND status != 'void'", property.id, String(d.order_id), String(d.airpay_id ?? d.order_id))
+        ?? (d.amount_paise ? await airpayTwin(db, property.id, String(d.order_id), d.amount_paise, String(d.sent_at ?? todayIn(property.timezone)).slice(0, 10)) : null);
       if (dup) {
         const b = new Batch(db, actor);
         b.add("UPDATE inbox_items SET status = 'duplicate', payment_id = ?, auto_note = 'already recorded' WHERE id = ?", dup.id, item.id);
@@ -234,13 +272,53 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       const today = todayIn(property.timezone);
       const paidOn = Number.isFinite(paidAt) ? todayIn(property.timezone, new Date(paidAt)) : today;
       const receivedOn = paidOn <= today && paidOn >= addDays(today, -60) ? paidOn : today;
-      const pay = await recordPayment(db, actor, property, { booking_id: bk[0].id, method: "airpay", amount_paise: Number(d.amount_paise), reference: String(d.order_id), received_on: receivedOn, inbox_item_id: item.id, idempotency_key: `airpay:${d.order_id}` });
+      // One payment for a reservation booked as linked parts ("<ref>", "<ref>-2" …): each part gets what it owes, in order.
+      const head = await one<{ external_ref: string | null }>(db, "SELECT external_ref FROM bookings WHERE id = ?", bk[0].id);
+      const parts = head?.external_ref ? await all<{ id: string; owing: number }>(db, `SELECT b.id, b.gross_paise - COALESCE((SELECT SUM(CASE WHEN kind='refund' THEN -amount_paise ELSE amount_paise END) FROM payments WHERE booking_id = b.id AND status != 'void'), 0) AS owing
+          FROM bookings b WHERE b.property_id = ? AND (b.id = ? OR b.external_ref LIKE ? || '-%') AND b.status NOT IN ('cancelled','no_show') ORDER BY CASE WHEN b.id = ? THEN 0 ELSE 1 END, b.external_ref`, property.id, bk[0].id, head.external_ref, bk[0].id) : [];
+      const split: { id: string; amount: number }[] = [];
+      if (parts.length > 1) {
+        let left = Number(d.amount_paise);
+        for (const [i, p] of parts.entries()) { const amt = i === parts.length - 1 ? left : Math.min(left, Math.max(0, p.owing)); if (amt > 0) split.push({ id: p.id, amount: amt }); left -= amt; if (left <= 0) break; }
+      } else split.push({ id: bk[0].id, amount: Number(d.amount_paise) });
+      let pay: { id: string } = { id: "" };
+      for (const [i, sp] of split.entries()) {
+        const r = await recordPayment(db, actor, property, { booking_id: sp.id, method: "airpay", amount_paise: sp.amount, reference: String(d.order_id), received_on: receivedOn, inbox_item_id: item.id, idempotency_key: i === 0 ? `airpay:${d.order_id}` : `airpay:${d.order_id}:${i + 1}`, split_part: split.length > 1 });
+        if (i === 0) pay = r;
+      }
       const b = new Batch(db, actor);
       b.add("UPDATE inbox_items SET auto_applied = 1, auto_note = NULL WHERE id = ?", item.id);
       b.audit("inbox.auto_pay", "inbox_item", item.id, { status: "routed" }, { status: "approved", payment_id: pay.id, booking_id: bk[0].id });
       await notifyRole(b, property.id, "property", "inbox_auto_paid", `${d.via ?? "Airpay"} ${Number(d.amount_paise) / 100} received for ${bk[0].guest_name} (order ${d.order_id})`, { kind: "payment", id: pay.id });
       await b.run();
       return { applied: true, what: "paid", id: pay.id };
+    }
+    if (item.kind === "arrivals_summary") {
+      // Every reservation Booking.com expects today or tomorrow must be a live booking in AVOS with the same dates.
+      if (parsed.confidence !== "high") return { applied: false, note: "could not read the arrivals list: compare it with the Front desk by hand" };
+      const arrivals: { ref: string; guest_name: string; check_in: string | null; check_out: string | null }[] = Array.isArray(d.arrivals) ? d.arrivals : [];
+      const problems: string[] = [];
+      for (const a of arrivals) {
+        const bk = await one<{ status: string; check_in: string; check_out: string }>(db,
+          `SELECT status, check_in, check_out FROM bookings WHERE property_id = ? AND ${REF_MATCH} ORDER BY CASE WHEN status IN ('cancelled','no_show') THEN 1 ELSE 0 END, created_at DESC LIMIT 1`, property.id, ...refArgs(a.ref));
+        const who = `${a.guest_name} (${d.channel ?? "Booking.com"} ${a.ref}, ${a.check_in ?? "?"} → ${a.check_out ?? "?"})`;
+        if (!bk) problems.push(`${who} is NOT in AVOS: add it in Reservations before the guest arrives`);
+        else if (["cancelled", "no_show"].includes(bk.status)) problems.push(`${who} is ${bk.status.replace("_", "-")} in AVOS but Booking.com still expects the guest: check the extranet`);
+        else if ((a.check_in && a.check_in !== bk.check_in) || (a.check_out && a.check_out !== bk.check_out)) problems.push(`${who} has different dates in AVOS (${bk.check_in} → ${bk.check_out}): amend one of them`);
+      }
+      if (problems.length) {
+        const b = new Batch(db, actor);
+        const msg = `Booking.com arrivals check: ${problems.join(" · ")}`;
+        const told = await one(db, "SELECT id FROM notifications WHERE kind = 'ota_arrival_missing' AND ref_id = ? LIMIT 1", item.id);
+        if (!told) { await notifyRole(b, property.id, "revenue", "ota_arrival_missing", msg, { kind: "inbox_item", id: item.id }); await notifyRole(b, property.id, "owner", "ota_arrival_missing", msg, { kind: "inbox_item", id: item.id }); }
+        await b.run();
+        return { applied: false, note: problems.join(" · ") };
+      }
+      const b = new Batch(db, actor);
+      b.add("UPDATE inbox_items SET status = 'approved', auto_applied = 1, auto_note = ?, reviewed_at = ? WHERE id = ?", arrivals.length ? `all ${arrivals.length} Booking.com arrival(s) for today and tomorrow are in AVOS` : "no Booking.com arrivals today or tomorrow", nowIso(), item.id);
+      b.audit("inbox.arrivals_check", "inbox_item", item.id, { status: "pending" }, { status: "approved", checked: arrivals.map((a) => a.ref) });
+      await b.run();
+      return { applied: true, what: "no change", id: item.id };
     }
     if (item.kind === "channel_alert") {
       // Say whether the booking it is about reached AVOS, and what to fix in STAAH.
