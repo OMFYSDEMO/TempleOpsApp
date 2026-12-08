@@ -18,6 +18,7 @@ Three habits that make everything else work:
 | Item | Allowed wait | What to do |
 |---|---|---|
 | Email from STAAH / SwiftBook waiting | 2 h | Open Inbox, press Book or Dismiss |
+| Booking.com arrival not in AVOS | 2 h | Open Inbox, press **Add (guest)**, take the room and price from the Booking.com extranet, save |
 | Enquiry unanswered | 1 h | Open Leads, Mark contacted, quote |
 | Form C to file (foreign guest) | 24 h from arrival | Open Guest IDs, file on the FRRO portal, record the number |
 

@@ -48,6 +48,7 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
     const d = r.parsed_json ? JSON.parse(r.parsed_json) : {};
     // Bank alerts and gateway receipts that could not post themselves are the revenue desk's, never sales'.
     const finance = ["bank_alert", "payment"].includes(r.kind) || ["bank", "airpay"].includes(r.source) || String(r.auto_note ?? "").startsWith(AFTER_STAY);
+    if (r.kind === "arrivals_summary") { out.push(item("inbox", `inbox:${r.id}`, "Booking.com arrival not in AVOS", r.auto_note ?? null, "sales", r.received_at, "#inbox", now)); continue; }
     out.push(item("inbox", `inbox:${r.id}`, `${d.guest_name ?? r.subject ?? "Email"} · ${r.kind.replace("_", " ")} from ${r.source}`, r.auto_note ?? null, finance ? "revenue" : "sales", r.received_at, "#inbox", now));
   }
   // Revenue: a bank alert AVOS could not post (account digits unknown, unreadable) waits in the inbox for the revenue desk.

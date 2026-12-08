@@ -159,11 +159,12 @@ async function applyAutomation(env: Env, propertyId: string, iid: string, status
 
 /**
  * Cron: cards that wait on something people do elsewhere are tried again: a payment link closes once its booking is
- * added, a cancellation once its booking can be found, a change once the booking matches it. No email is re-read.
+ * added, a cancellation once its booking can be found, a change once the booking matches it, an OTA arrivals check
+ * once every listed guest is in AVOS. No email is re-read.
  */
 export async function recheckWaiting(env: Env, propertyId: string) {
   const rows = await all<any>(env.DB, `SELECT id, source, kind, external_ref, parsed_json, subject, status FROM inbox_items
-     WHERE property_id = ? AND status = 'pending' AND kind IN ('payment_request','cancellation','modification') ORDER BY received_at LIMIT 25`, propertyId);
+     WHERE property_id = ? AND status = 'pending' AND kind IN ('payment_request','cancellation','modification','arrivals_summary') ORDER BY received_at LIMIT 25`, propertyId);
   for (const r of rows) {
     const data = JSON.parse(r.parsed_json ?? "{}");
     const parsed = { source: r.source, kind: r.kind, external_ref: r.external_ref, data, confidence: data.confidence ?? "high" } as ParsedEmail;

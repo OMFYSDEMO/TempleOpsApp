@@ -293,6 +293,33 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       await b.run();
       return { applied: true, what: "paid", id: pay.id };
     }
+    if (item.kind === "arrivals_summary") {
+      // Every reservation Booking.com expects today or tomorrow must be a live booking in AVOS with the same dates.
+      if (parsed.confidence !== "high") return { applied: false, note: "could not read the arrivals list: compare it with the Front desk by hand" };
+      const arrivals: { ref: string; guest_name: string; check_in: string | null; check_out: string | null }[] = Array.isArray(d.arrivals) ? d.arrivals : [];
+      const problems: string[] = [];
+      for (const a of arrivals) {
+        const bk = await one<{ status: string; check_in: string; check_out: string }>(db,
+          `SELECT status, check_in, check_out FROM bookings WHERE property_id = ? AND ${REF_MATCH} ORDER BY CASE WHEN status IN ('cancelled','no_show') THEN 1 ELSE 0 END, created_at DESC LIMIT 1`, property.id, ...refArgs(a.ref));
+        const who = `${a.guest_name} (${d.channel ?? "Booking.com"} ${a.ref}, ${a.check_in ?? "?"} → ${a.check_out ?? "?"})`;
+        if (!bk) problems.push(`${who} is NOT in AVOS: add it in Reservations before the guest arrives`);
+        else if (["cancelled", "no_show"].includes(bk.status)) problems.push(`${who} is ${bk.status.replace("_", "-")} in AVOS but Booking.com still expects the guest: check the extranet`);
+        else if ((a.check_in && a.check_in !== bk.check_in) || (a.check_out && a.check_out !== bk.check_out)) problems.push(`${who} has different dates in AVOS (${bk.check_in} → ${bk.check_out}): amend one of them`);
+      }
+      if (problems.length) {
+        const b = new Batch(db, actor);
+        const msg = `Booking.com arrivals check: ${problems.join(" · ")}`;
+        const told = await one(db, "SELECT id FROM notifications WHERE kind = 'ota_arrival_missing' AND ref_id = ? LIMIT 1", item.id);
+        if (!told) { await notifyRole(b, property.id, "revenue", "ota_arrival_missing", msg, { kind: "inbox_item", id: item.id }); await notifyRole(b, property.id, "owner", "ota_arrival_missing", msg, { kind: "inbox_item", id: item.id }); }
+        await b.run();
+        return { applied: false, note: problems.join(" · ") };
+      }
+      const b = new Batch(db, actor);
+      b.add("UPDATE inbox_items SET status = 'approved', auto_applied = 1, auto_note = ?, reviewed_at = ? WHERE id = ?", arrivals.length ? `all ${arrivals.length} Booking.com arrival(s) for today and tomorrow are in AVOS` : "no Booking.com arrivals today or tomorrow", nowIso(), item.id);
+      b.audit("inbox.arrivals_check", "inbox_item", item.id, { status: "pending" }, { status: "approved", checked: arrivals.map((a) => a.ref) });
+      await b.run();
+      return { applied: true, what: "no change", id: item.id };
+    }
     if (item.kind === "channel_alert") {
       // Say whether the booking it is about reached AVOS, and what to fix in STAAH.
       const ref = String(d.ota_ref ?? "");

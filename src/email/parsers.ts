@@ -1,14 +1,14 @@
 import { rupeesToPaise } from "../domain/money";
 import { parseLooseDate } from "../domain/dates";
 
-export const PARSER_VERSION = "2026-12-03a";
+export const PARSER_VERSION = "2026-12-08a";
 
 /** "Villa", "Entire villa", "Whole villa", "Full villa": the booking engine's name for all rooms together. */
 export const isWholeVilla = (roomName: unknown) => /^(the\s+)?(entire|whole|full|complete|exclusive)?\s*villa\b/i.test(String(roomName ?? "").trim());
 
 export interface ParsedEmail {
-  source: "staah" | "swiftbook" | "airpay" | "bookingengine" | "staahmax" | "yatra" | "bank" | "unknown";
-  kind: "new_reservation" | "modification" | "cancellation" | "payment" | "payment_request" | "bank_alert" | "channel_alert" | "unknown";
+  source: "staah" | "swiftbook" | "airpay" | "bookingengine" | "staahmax" | "yatra" | "bank" | "bookingcom" | "unknown";
+  kind: "new_reservation" | "modification" | "cancellation" | "payment" | "payment_request" | "bank_alert" | "channel_alert" | "arrivals_summary" | "unknown";
   external_ref: string | null;
   data: Record<string, unknown>;
   confidence: "high" | "low";
@@ -369,6 +369,27 @@ export function parseYatra(subject: string, body: string, year: number): ParsedE
   return { source: "yatra" as ParsedEmail["source"], kind, external_ref: voucher, data, confidence };
 }
 
+/**
+ * Booking.com's daily "Reservations with today's or tomorrow's arrival date" summary: one row per reservation with its
+ * number, guest, arrival and departure. It books nothing; AVOS checks each reservation is in its books, so a booking
+ * that never reached AVOS (made before AVOS read emails, or lost between Booking.com, STAAH and AVOS) is caught a day
+ * before the guest arrives.
+ */
+export function parseBookingComArrivals(subject: string, body: string, year: number): ParsedEmail {
+  const date = "(\\d{1,2}\\s+[A-Za-z]{3,9}\\.?,?\\s+\\d{4})";
+  const row = new RegExp("(?:^|\\s)(\\d{9,12})\\s+([^\\n\\t]+?)\\s+" + date + "\\s+" + date, "g");
+  const arrivals: { ref: string; guest_name: string; check_in: string | null; check_out: string | null }[] = [];
+  for (const m of body.matchAll(row)) {
+    const ref = m[1];
+    if (arrivals.some((a) => a.ref === ref)) continue;
+    arrivals.push({ ref, guest_name: clean(m[2]), check_in: parseLooseDate(clean(m[3]).replace(/,/g, ""), year), check_out: parseLooseDate(clean(m[4]).replace(/,/g, ""), year) });
+  }
+  const none = /\b0 reservations?\b|no (?:guests|reservations) (?:are )?(?:arriving|expected)/i.test(body);
+  const today = grab(body, new RegExp("Arriving today\\s*:?\\s*" + date, "i"));
+  const data = { channel: "Booking.com", arrivals, today: today ? parseLooseDate(today.replace(/,/g, ""), year) : null };
+  return { source: "bookingcom", kind: "arrivals_summary", external_ref: null, data, confidence: arrivals.length || none ? "high" : "low" };
+}
+
 export function parseInboundEmail(from: string, rawSubject: string, html?: string, text?: string, now = new Date()): ParsedEmail {
   const whole = textOf(html, text);
   const body = forwardedPart(whole);          // a forwarded notification is read past the forwarder's signature
@@ -384,6 +405,8 @@ export function parseInboundEmail(from: string, rawSubject: string, html?: strin
   // When a bank alert or a gateway receipt cannot be read, keep what the reader saw, so the layout can be taught.
   const seen = (r: ParsedEmail) => { if (r.confidence === "low") r.data.seen = { text_chars: (text ?? "").trim().length, html_chars: (html ?? "").length, preview: body.slice(0, 1500) }; return r; };
   if (looksBank) return seen(parseBankAlert(subject, body));
+  // Booking.com's own daily arrivals summary (sent to bookings@ and forwarded): a check that its guests are in AVOS.
+  if ((f.includes("booking.com") || fwdFrom.includes("booking.com") || /Booking\.com/i.test(body)) && /arrival date/i.test(subject) && /Arriving (today|tomorrow)/i.test(body)) return seen(parseBookingComArrivals(subject, body, year));
   // Yatra's own voucher (it also reaches us through STAAH; the shared voucher number keeps them one booking).
   if (f.includes("yatra.com") || fwdFrom.includes("yatra.com") || f.includes("travelguru") || (/VOUCHER NUMBER/i.test(body) && /Yatra \(Travelguru\)/i.test(body))) return parseYatra(subject, body, year);
   // STAAH Max payment received / payment request: sent from the booking engine's address, so they are told apart first.
