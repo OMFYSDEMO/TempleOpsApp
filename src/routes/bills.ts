@@ -12,6 +12,24 @@ const r = newRouter();
 
 export const BILL_KINDS = ["ota_invoice", "ota_credit_note", "gst_challan", "gst_return", "tds_tcs", "bank", "other"] as const;
 const MAX_BYTES = 15 * 1024 * 1024;
+/** What may be uploaded, by content type, with the extension the file is stored under. */
+const TYPES: Record<string, string> = {
+  "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx", "application/vnd.ms-excel": "xls", "text/csv": "csv",
+};
+const BY_EXT: Record<string, string> = Object.fromEntries(Object.entries(TYPES).map(([ct, ext]) => [ext, ct]));
+BY_EXT.jpeg = "image/jpeg";
+/**
+ * The file's real type. Browsers label spreadsheets unevenly (a CSV often arrives as application/vnd.ms-excel,
+ * text/plain or with no type at all), so a spreadsheet extension on the file name decides when it is one.
+ */
+function fileType(header: string, fileName: string | null): string | null {
+  const ct = header.split(";")[0].trim().toLowerCase();
+  const ext = (fileName ?? "").toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+  if (["xlsx", "xls", "csv"].includes(ext) && (ct === "" || ct === "application/octet-stream" || ct === "text/plain" || ct === "application/csv" || ct in TYPES)) return BY_EXT[ext];
+  return ct in TYPES ? ct : null;
+}
+const isSheet = (ct: string) => ["xlsx", "xls", "csv"].includes(TYPES[ct] ?? "");
 const PERIOD = /^\d{4}-(0[1-9]|1[0-2])$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
@@ -87,20 +105,20 @@ r.get("/", requireCap("bills_view"), async (c) => {
 /** Upload: the body is the file (PDF or photo); the details ride on the query string. */
 r.post("/", requireCap("bills_upload"), async (c) => {
   const p = c.get("property"); const actor = c.get("actor");
-  const ct = (c.req.header("content-type") ?? "").split(";")[0].trim().toLowerCase();
-  if (!/^(image\/(jpeg|png|webp|heic)|application\/pdf)$/.test(ct)) throw new HttpError(400, "upload a PDF or a photo (JPEG/PNG/WebP/HEIC)");
   const q = c.req.query();
+  const ct = fileType(c.req.header("content-type") ?? "", q.file_name ?? null);
+  if (!ct) throw new HttpError(400, "upload a PDF, a photo (JPEG/PNG/WebP/HEIC), an Excel file (.xlsx/.xls) or a CSV");
   const d = await details(c.env.DB, q);
   const fileName = (optStr(q.file_name, "file_name") ?? `${d.party}-${d.bill_no ?? d.period}`).replace(/[^\w .()-]/g, "").slice(0, 120) || "bill";
   const buf = await c.req.arrayBuffer();
-  if (buf.byteLength < 100) throw new HttpError(400, "empty file");
+  if (buf.byteLength < (isSheet(ct) ? 10 : 100)) throw new HttpError(400, "empty file");
   if (buf.byteLength > MAX_BYTES) throw new HttpError(413, "max 15 MB");
   if (d.bill_no) {
     const dup = await one<any>(c.env.DB, "SELECT id, period FROM bills WHERE property_id = ? AND deleted_at IS NULL AND kind = ? AND lower(party) = lower(?) AND bill_no = ?", p.id, d.kind, d.party, d.bill_no);
     if (dup) throw new HttpError(409, `${d.party} bill ${d.bill_no} is already uploaded (${dup.period})`);
   }
   const bid = id("bill");
-  const ext = ct === "application/pdf" ? "pdf" : ct.split("/")[1].replace("jpeg", "jpg");
+  const ext = TYPES[ct];
   const key = `bills/${p.id}/${d.period}/${bid}.${ext}`;
   await c.env.FILES.put(key, buf, { httpMetadata: { contentType: ct }, customMetadata: { uploaded_by: actor.id, kind: d.kind } });
   const b = new Batch(c.env.DB, actor);
@@ -118,9 +136,10 @@ r.get("/:id/file", requireCap("bills_view"), async (c) => {
   const bill = await load(c.env.DB, p.id, c.req.param("id"));
   const obj = await c.env.FILES.get(bill.r2_key);
   if (!obj) throw new HttpError(404, "file missing");
-  const ext = bill.content_type === "application/pdf" ? ".pdf" : "";
-  const name = bill.file_name.toLowerCase().endsWith(ext) ? bill.file_name : bill.file_name + ext;
-  const disposition = c.req.query("download") ? "attachment" : "inline";
+  const ext = TYPES[bill.content_type] ? `.${TYPES[bill.content_type]}` : "";
+  const name = !ext || bill.file_name.toLowerCase().endsWith(ext) ? bill.file_name : bill.file_name + ext;
+  // Spreadsheets always download: a browser can't show them.
+  const disposition = c.req.query("download") || isSheet(bill.content_type) ? "attachment" : "inline";
   return new Response(obj.body, { headers: { "content-type": bill.content_type, "cache-control": "private, no-store", "content-disposition": `${disposition}; filename="${name.replace(/"/g, "")}"` } });
 });
 

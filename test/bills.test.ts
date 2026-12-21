@@ -4,8 +4,8 @@ import { seed, ok, api, sql, USERS, type User } from "./helpers";
 
 const pdf = () => new TextEncoder().encode("%PDF-1.4\n" + "x".repeat(400) + "\n%%EOF");
 
-async function upload(user: User, qs: Record<string, string>, ct = "application/pdf") {
-  const res = await SELF.fetch(`http://avos.test/api/bills?${new URLSearchParams(qs)}`, { method: "POST", headers: { "x-dev-user": USERS[user], "content-type": ct }, body: pdf() });
+async function upload(user: User, qs: Record<string, string>, ct = "application/pdf", file: Uint8Array = pdf()) {
+  const res = await SELF.fetch(`http://avos.test/api/bills?${new URLSearchParams(qs)}`, { method: "POST", headers: { "x-dev-user": USERS[user], "content-type": ct }, body: file });
   return { status: res.status, json: await res.json() as any };
 }
 
@@ -56,5 +56,23 @@ describe("Bills for the accountant", () => {
     expect(e.bill).toMatchObject({ period: "2026-12", note: "December invoice", total_paise: 590000 });
     await ok("trupti", "DELETE", `/api/bills/${billId}`);
     expect((await ok("ca", "GET", "/api/bills?period=2026-12")).bills).toHaveLength(0);
+  });
+
+  it("takes Excel and CSV too; spreadsheets always download, and a CSV is recognised by its name", async () => {
+    const xlsx = await upload("trupti", { period: "2026-11", kind: "ota_invoice", channel_id: "ch_mmt", bill_no: "MMT-NOV", file_name: "mmt-nov.xlsx" },
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", new TextEncoder().encode("PK" + "x".repeat(300)));
+    expect(xlsx.status).toBe(201);
+    const [row] = await sql("SELECT r2_key, content_type FROM bills WHERE id = ?", xlsx.json.bill.id);
+    expect(row.r2_key).toMatch(/\.xlsx$/);
+    const f = await SELF.fetch(`http://avos.test/api/bills/${xlsx.json.bill.id}/file`, { headers: { "x-dev-user": USERS.ca } });
+    expect(f.headers.get("content-disposition")).toMatch(/^attachment; filename="mmt-nov.xlsx"/);
+    // Windows sends CSVs as application/vnd.ms-excel and some phones send no type: the .csv name decides.
+    for (const ct of ["application/vnd.ms-excel", "application/octet-stream", "text/plain"]) {
+      const csv = await upload("trupti", { period: "2026-11", kind: "gst_return", party: "GST portal", file_name: `gstr1-${ct.length}.csv` }, ct, new TextEncoder().encode("gstin,taxable\n32AARCM3606J1ZD,100\n"));
+      expect(csv.status).toBe(201);
+      expect(csv.json.bill.content_type).toBe("text/csv");
+    }
+    // Plain text that isn't a spreadsheet is still refused.
+    expect((await upload("trupti", { period: "2026-11", kind: "other", party: "X", file_name: "notes.txt" }, "text/plain")).status).toBe(400);
   });
 });

@@ -70,10 +70,10 @@ function UploadCard({ period, refs, onDone }: { period: string; refs: Ref; onDon
     if (isOta) add("channel_id", f.channel_id); else add("party", f.party);
     add("bill_no", f.bill_no); add("bill_date", f.bill_date); add("party_gstin", f.party_gstin);
     add("taxable_paise", toPaise(f.taxable)); add("gst_paise", toPaise(f.gst)); add("total_paise", toPaise(f.total)); add("note", f.note);
-    await api("POST", `/bills?${qs}`, undefined, { raw: file!, contentType: file!.type || "application/pdf" });
+    await api("POST", `/bills?${qs}`, undefined, { raw: file!, contentType: file!.type || "application/octet-stream" });
     setF({ ...blank, kind: f.kind }); setFile(null); setKey(key + 1); await onDone();
   }, "Bill uploaded");
-  return <Card title="Upload a bill" sub="PDF or photo, up to 15 MB. Amounts are optional but help the accountant.">
+  return <Card title="Upload a bill" sub="PDF, photo, Excel or CSV, up to 15 MB. Amounts are optional but help the accountant.">
     <Chips value={f.kind} options={Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }))} onChange={(v) => setF({ ...f, kind: v })} />
     <div className="form-grid four">
       <Field label="For month"><input type="month" value={forPeriod} onChange={(e: any) => setForPeriod(e.currentTarget.value || period)} /></Field>
@@ -88,7 +88,7 @@ function UploadCard({ period, refs, onDone }: { period: string; refs: Ref; onDon
       <Field label="Total ₹"><input inputMode="decimal" value={f.total} onChange={(e: any) => setF({ ...f, total: e.currentTarget.value })} /></Field>
     </div>
     <Field label="Note (optional)"><input value={f.note} onChange={(e: any) => setF({ ...f, note: e.currentTarget.value })} /></Field>
-    <Field label="File"><input key={key} type="file" accept="application/pdf,image/*" onChange={(e: any) => setFile(e.currentTarget.files?.[0] ?? null)} /></Field>
+    <Field label="File"><input key={key} type="file" accept="application/pdf,image/*,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" onChange={(e: any) => setFile(e.currentTarget.files?.[0] ?? null)} /></Field>
     <div className="actions end"><Btn kind="gold" disabled={!ready} onClick={upload}>Upload</Btn></div>
   </Card>;
 }
