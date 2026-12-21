@@ -7,6 +7,7 @@ import { reparseItem, recheckWaiting } from "./routes/inbox";
 import { runEscalations } from "./services/work";
 import { runIdArchive } from "./services/drive";
 import { runAutoInvoices } from "./services/invoices";
+import { runTomorrowBrief } from "./services/brief";
 
 /**
  * Every few minutes: release expired holds and quotes, nudge the salesperson at 15 minutes,
@@ -53,6 +54,8 @@ export async function runCron(env: Env) {
     try { await runIdArchive(env, p, now); } catch (e) { console.error("id archive failed", p.id, e); }
     // Guest invoices: every checked-out stay gets one, dated its check-out, whether or not the guest asks.
     try { await runAutoInvoices(env.DB, p, now); } catch (e) { console.error("auto invoices failed", p.id, e); }
+    // Front desk: from 6 PM, tomorrow's arrivals and departures are ready to prepare the rooms (once a day).
+    try { await runTomorrowBrief(env.DB, p, b); } catch (e) { console.error("tomorrow brief failed", p.id, e); }
     // Work queue: raise what has waited past its tolerance to the next role, once.
     try { await runEscalations(env, p, now); } catch (e) { console.error("work escalation failed", p.id, e); }
     if (b.size) await b.run();

@@ -1,4 +1,4 @@
-import { newRouter, requireCap, body, str, optStr, int, date, oneOf } from "../app";
+import { newRouter, requireCap, requireAny, body, str, optStr, int, date, oneOf } from "../app";
 import { Batch, HttpError, all, one, id, assertPeriodOpen } from "../db";
 import { nowIso, todayIn } from "../domain/dates";
 import { createBooking, cancelBooking, loadBooking, paidOnBooking , amendBooking, requestRefund } from "../services/bookings";
@@ -6,6 +6,7 @@ import { allowed } from "../auth";
 import { formatINR } from "../domain/money";
 import { openCloseouts } from "../services/staah";
 import { refundQuote, REASONS, type RefundInput } from "../services/refunds";
+import { tomorrowBrief, briefText } from "../services/brief";
 
 const r = newRouter();
 
@@ -197,6 +198,15 @@ r.post("/:id/no-show", requireCap("frontdesk"), async (c) => {
 });
 
 // ---- Front desk (Sindhu) ----
+/** Tomorrow's arrivals and departures to prepare the rooms, with the same list as a WhatsApp message. */
+r.get("/frontdesk/tomorrow", requireAny("frontdesk", "bookings_write"), async (c) => {
+  const p = c.get("property");
+  const on = c.req.query("date");
+  if (on && !/^\d{4}-\d{2}-\d{2}$/.test(on)) throw new HttpError(400, "date must be YYYY-MM-DD");
+  const brief = await tomorrowBrief(c.env.DB, p, on || undefined);
+  return c.json({ ...brief, text: briefText(brief, p.name) });
+});
+
 r.get("/frontdesk/today", requireCap("frontdesk"), async (c) => {
   const p = c.get("property");
   const today = c.req.query("date") ?? todayIn(p.timezone);

@@ -56,7 +56,25 @@ export function FrontDesk({ }: { me: Me; refs: Ref }) {
     <List title="Arrivals · today" rows={q.data.arrivals} verb="check-in" label="Check in" />
     <List title="Departures · today" rows={q.data.departures} verb="check-out" label="Check out" />
     <List title="In house" rows={q.data.in_house} verb="check-out" label="Check out" />
+    <TomorrowCard />
   </>;
+}
+
+/** Tomorrow's arrivals and departures, to prepare the rooms, with the same list ready to share on WhatsApp. */
+export function TomorrowCard() {
+  const q = useLoad(() => get("/bookings/frontdesk/tomorrow"), []);
+  if (!q.data) return <Loading error={q.error} />;
+  const d = q.data;
+  const label = new Date(`${d.date}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
+  const copy = () => run(async () => { await navigator.clipboard.writeText(d.text); }, "Copied: paste it in WhatsApp");
+  return <Card title={`Tomorrow · ${label}`} sub={`${d.arrivals.length} arrival${d.arrivals.length === 1 ? "" : "s"} · ${d.departures.length} departure${d.departures.length === 1 ? "" : "s"} · ${d.staying_on} staying on · prepare the rooms`}
+    actions={<><a className="btn small primary" href={`https://wa.me/?text=${encodeURIComponent(d.text)}`} target="_blank" rel="noopener">Send on WhatsApp</a><Btn small onClick={copy}>Copy</Btn></>}>
+    {d.arrivals.length === 0 ? <Empty>No arrivals tomorrow.</Empty> : d.arrivals.map((b: any) => <div className="row" key={b.id}><div>
+      <div><b>{b.guest_name}</b> · {b.room_names ?? "room not set"}</div>
+      <div className="sub">{b.nights} night{b.nights === 1 ? "" : "s"} · {b.adults} adult{b.adults === 1 ? "" : "s"}{b.children ? ` + ${b.children} child${b.children === 1 ? "" : "ren"}` : ""} · {b.channel_name} · {b.balance_paise > 0 ? `${inr(b.balance_paise)} to collect` : b.collection_type === "channel_collect" ? "paid to OTA" : "paid ✓"}{b.foreign ? " · passport + visa, Form C" : ""}</div>
+    </div><div className="actions">{b.status === "provisional" && <Status s="provisional" />}</div></div>)}
+    {d.departures.length > 0 && <><h3 style={{ marginTop: "12px" }}>Leaving tomorrow</h3>{d.departures.map((b: any) => <div className="row" key={b.id}><div><div>{b.guest_name} · {b.room_names ?? "room not set"}</div>{b.balance_paise > 0 && <div className="sub">{inr(b.balance_paise)} to collect</div>}</div></div>)}</>}
+  </Card>;
 }
 
 const METHODS = [["upi", "UPI"], ["cash", "Cash"], ["card", "Card (POS)"], ["airpay", "Airpay link"], ["bank", "Bank"]] as const;
