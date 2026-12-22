@@ -219,6 +219,23 @@ export async function loadBooking(db: D1Database, propertyId: string, bookingId:
   return b;
 }
 
+/**
+ * One reservation booked as linked bookings: a website reservation whose rooms come and go on different dates is
+ * booked as one booking per room ("<ref>", "<ref>-2" …), all from the same email for the same guest. Returns the live
+ * parts in order (the first part first) with what each owes, or [] when the booking stands alone.
+ */
+export async function linkedParts(db: D1Database, propertyId: string, bookingId: string) {
+  const parts = await all<{ id: string; external_ref: string | null; check_in: string; check_out: string; status: string; gross_paise: number; paid_paise: number; room_names: string | null }>(db,
+    `SELECT b.id, b.external_ref, b.check_in, b.check_out, b.status, b.gross_paise,
+            (SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount_paise ELSE amount_paise END),0) FROM payments WHERE booking_id = b.id AND status != 'void') AS paid_paise,
+            (SELECT GROUP_CONCAT(l.name, ', ') FROM booking_rooms br JOIN locations l ON l.id = br.room_id WHERE br.booking_id = b.id) AS room_names
+       FROM bookings b JOIN bookings me ON me.id = ? AND me.property_id = b.property_id
+      WHERE b.property_id = ? AND me.inbox_item_id IS NOT NULL AND b.inbox_item_id = me.inbox_item_id AND b.guest_id = me.guest_id
+        AND (b.status NOT IN ('cancelled','no_show') OR b.id = me.id)
+      ORDER BY length(COALESCE(b.external_ref,'')), b.external_ref, b.check_in, b.id`, bookingId, propertyId);
+  return parts.length > 1 ? parts.map((x) => ({ ...x, balance_paise: x.gross_paise - x.paid_paise })) : [];
+}
+
 export async function paidOnBooking(db: D1Database, bookingId: string): Promise<number> {
   const r = await one<{ paid: number | null }>(db,
     "SELECT SUM(CASE WHEN kind = 'refund' THEN -amount_paise ELSE amount_paise END) AS paid FROM payments WHERE booking_id = ? AND status != 'void'", bookingId);

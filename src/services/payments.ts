@@ -54,6 +54,7 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
     const twin = await airpayTwin(db, p.id, x.reference, x.amount_paise, receivedOn);
     if (twin) throw new HttpError(409, `this Airpay payment is already recorded (${twin.reference}, ${twin.received_on}): the STAAH Max email and Airpay's receipt are the same money`, { payment_id: twin.id });
   }
+  if (!x.split_part) await assertReferenceFree(db, p.id, x.method, x.reference);
   // The same gateway payment entered twice on one booking under unrelated numbers (a UPI reference by the desk, the
   // STAAH Max number from the email): same amount within two days that would take the booking above its bill.
   if (x.booking_id && (x.method === "airpay" || x.method === "upi")) {
@@ -110,6 +111,19 @@ export async function recordPayment(db: D1Database, actor: Actor, p: PropertyRow
   await b.run();
   const balance = x.booking_id ? (await loadBooking(db, p.id, x.booking_id)).gross_paise - (await paidOnBooking(db, x.booking_id)) : null;
   return { id: pid, duplicate: false as const, kind, fee_expense_id: feeId, balance_paise: balance };
+}
+
+/**
+ * A UPI or bank transfer reference is unique to one transfer: the same number already recorded is the same money
+ * entered again (one UPI typed on each room of a reservation). Parts of one split payment share it by design.
+ */
+export async function assertReferenceFree(db: D1Database, propertyId: string, method: string, reference: string | null | undefined) {
+  const ref = (reference ?? "").trim();
+  if (!(method === "upi" || method === "bank") || ref.length < 6) return;
+  const seen = await one<{ id: string; received_on: string; amount_paise: number; guest_name: string | null }>(db,
+    `SELECT p.id, p.received_on, p.amount_paise, g.name AS guest_name FROM payments p LEFT JOIN guests g ON g.id = p.guest_id
+      WHERE p.property_id = ? AND p.status != 'void' AND p.method IN ('upi','bank') AND trim(p.reference) = ? LIMIT 1`, propertyId, ref);
+  if (seen) throw new HttpError(409, `reference ${ref} is already recorded: ₹${(seen.amount_paise / 100).toLocaleString("en-IN")} on ${seen.received_on}${seen.guest_name ? ` for ${seen.guest_name}` : ""}. One transfer is recorded once; for a reservation with several rooms, record it once and AVOS spreads it across the rooms`, { payment_id: seen.id });
 }
 
 /**

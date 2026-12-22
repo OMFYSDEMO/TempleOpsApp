@@ -306,7 +306,7 @@ export function Reservations({ me, refs }: { me: Me; refs: Ref }) {
     </Drawer>}
 
     {open && <Drawer wide title={detail.data?.guest?.name ?? "Booking"} sub={detail.data ? `${fmtRange(detail.data.booking.check_in, detail.data.booking.check_out)} · ${detail.data.channel.name}` : undefined} onClose={() => setOpen(null)}>
-      {!detail.data ? <Loading error={detail.error} /> : <BookingDetail me={me} refs={refs} d={detail.data} rooms={rooms} tariffFor={tariffFor} onChange={async () => { await Promise.all([q.reload(), detail.reload(), staah.reload()]); }} onClose={() => setOpen(null)} />}
+      {!detail.data ? <Loading error={detail.error} /> : <BookingDetail me={me} refs={refs} d={detail.data} rooms={rooms} tariffFor={tariffFor} onOpen={setOpen} onChange={async () => { await Promise.all([q.reload(), detail.reload(), staah.reload()]); }} onClose={() => setOpen(null)} />}
     </Drawer>}
   </>;
 }
@@ -360,7 +360,7 @@ function CancelWithRefund({ d, onClose, onDone, mode = "cancel" }: { d: any; onC
   </div>;
 }
 
-function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { me: Me; refs: Ref; d: any; rooms: Ref["locations"]; tariffFor: (roomId: string, night: string) => number | null; onChange: () => Promise<void>; onClose: () => void }) {
+function BookingDetail({ me, refs, d, rooms, tariffFor, onOpen, onChange, onClose }: { me: Me; refs: Ref; d: any; rooms: Ref["locations"]; tariffFor: (roomId: string, night: string) => number | null; onOpen?: (id: string) => void; onChange: () => Promise<void>; onClose: () => void }) {
   const b = d.booking; const live = ["provisional", "approved", "checked_in"].includes(b.status);
   const canDelete = b.status === "provisional" && (me.actor.role !== "sales" || b.created_by === me.actor.id) && d.paid_paise === 0;
   const roomTotal = d.rooms.reduce((s: number, r: any) => s + r.room_total_paise, 0); const gst = d.rooms.reduce((s: number, r: any) => s + r.gst_paise, 0);
@@ -384,6 +384,7 @@ function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { m
         {["provisional", "approved"].includes(b.status) && <Btn kind="danger" onClick={cancel}>Cancel booking</Btn>}
       </div>
     </div>
+    {(d.linked ?? []).length > 1 && <LinkedReservation d={d} onOpen={onOpen} />}
     {canRequestRefund && !refundOpen && <div className="note" role="status">{b.status === "no_show" ? "No-show" : "Cancelled"} with {inr(d.paid_paise)} paid and no refund asked for. <Btn small kind="primary" onClick={() => { setRefundMode("request"); setRefundOpen(true); }}>Request refund</Btn></div>}
     {refundOpen && <CancelWithRefund mode={refundMode} d={d} onClose={() => setRefundOpen(false)} onDone={async () => { setRefundOpen(false); await onChange(); }} />}
     <div className="detailgrid">
@@ -410,7 +411,7 @@ function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { m
         <Row label="Paid" value={inr(d.paid_paise)} />
         <Row strong label="Balance" value={<span style={d.balance_paise > 0 ? { color: "var(--amb)" } : undefined}>{inr(d.balance_paise)}</span>} />
         {d.payments.filter((p: any) => p.status !== "void").map((p: any) => <div className="sub" key={p.id}>{fmtDate(p.received_on)} · {PAY_LABEL[p.method] ?? p.method} · {inr(p.amount_paise)}{p.kind === "refund" ? " refund" : ""}</div>)}
-        {me.capabilities.includes("payments") && d.channel.collection_type !== "channel_collect" && !["cancelled", "no_show"].includes(b.status) && d.balance_paise > 0 && <RecordPayment key={`${b.id}:${d.paid_paise}`} me={me} refs={refs} d={d} onDone={onChange} />}
+        {me.capabilities.includes("payments") && d.channel.collection_type !== "channel_collect" && !["cancelled", "no_show"].includes(b.status) && (d.balance_paise > 0 || reservationDue(d) > 0) && <RecordPayment key={`${b.id}:${d.paid_paise}`} me={me} refs={refs} d={d} onDone={onChange} />}
       </aside>
     </div>
     <details><summary>Change history ({d.audit.length})</summary>{d.audit.map((a: any) => <div className="muted" key={a.id}>{fmtDateTime(a.at)} · {a.actor_email} · {actionLabel(a.action)}{a.action === "booking.amend" && a.after_json ? ` · ${JSON.parse(a.after_json).remark ?? ""}` : ""}</div>)}</details>
@@ -420,19 +421,38 @@ function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { m
 
 const PAY_LABEL: Record<string, string> = { upi: "UPI", bank: "Bank transfer", card: "Card", airpay: "Airpay", cash: "Cash", ota: "OTA" };
 
+const live = (x: any) => !["cancelled", "no_show"].includes(x.status);
+const reservationDue = (d: any) => (d.linked ?? []).filter(live).reduce((s: number, x: any) => s + x.balance_paise, 0);
+
+/** A reservation whose rooms come and go on different dates is booked as one booking per room: show them as the one reservation. */
+function LinkedReservation({ d, onOpen }: { d: any; onOpen?: (id: string) => void }) {
+  const parts: any[] = d.linked; const on = parts.filter(live);
+  const total = on.reduce((s, x) => s + x.gross_paise, 0); const paid = on.reduce((s, x) => s + x.paid_paise, 0);
+  return <div className="note" role="note" style={{ marginBottom: "12px" }}>
+    <div><b>One reservation, {parts.length} rooms on different dates</b> · booked as {parts.length} linked bookings, one per room · total {inr(total)} · paid {inr(paid)} · <b>balance {inr(total - paid)}</b></div>
+    <div className="sub" style={{ margin: "4px 0 6px" }}>Record a payment once, for the full amount received: AVOS fills this room's balance, then the next rooms.</div>
+    <ScrollX><table className="t"><thead><tr><th>Room</th><th>Stay</th><th>Ref</th><th className="num">Price</th><th className="num">Paid</th><th className="num">Balance</th></tr></thead><tbody>
+      {parts.map((x) => <tr key={x.id} style={x.id === d.booking.id ? { fontWeight: 600 } : undefined}>
+        <td>{x.id === d.booking.id || !onOpen ? x.room_names : <button type="button" className="linkbtn" onClick={() => onOpen(x.id)}>{x.room_names}</button>}{x.id === d.booking.id ? " · this one" : ""}{!live(x) ? ` · ${x.status.replace("_", " ")}` : ""}</td>
+        <td className="nowrap">{fmtRange(x.check_in, x.check_out)}</td><td>{x.external_ref ?? ""}</td>
+        <td className="num">{inr(x.gross_paise)}</td><td className="num">{inr(x.paid_paise)}</td><td className="num">{inr(x.balance_paise)}</td></tr>)}
+    </tbody></table></ScrollX>
+  </div>;
+}
+
 /** Record what the guest has paid towards this booking: an advance or the balance, by UPI, bank transfer, card or Airpay link. */
 function RecordPayment({ me, refs, d, onDone }: { me: Me; refs: Ref; d: any; onDone: () => Promise<void> }) {
   const [openP, setOpenP] = useState(false);
   const methods = Object.entries(PAY_LABEL).filter(([v]) => v !== "ota" && (v !== "cash" || me.actor.role !== "sales"));
-  const [f, setF] = useState({ amount: String(d.balance_paise / 100), method: "upi", account_id: defaultBankId(refs.accounts), received_on: todayIso(), reference: "" });
+  const [f, setF] = useState({ amount: String((d.balance_paise > 0 ? d.balance_paise : reservationDue(d)) / 100), method: "upi", account_id: defaultBankId(refs.accounts), received_on: todayIso(), reference: "" });
   const amount = Math.round(Number(f.amount) * 100);
   const save = () => run(async () => {
     const r = await post("/payments", { booking_id: d.booking.id, method: f.method, amount_paise: amount, received_on: f.received_on, reference: f.reference.trim() || null, account_id: ["upi", "bank"].includes(f.method) ? f.account_id || undefined : undefined });
-    toast(`Recorded ${inr(amount)} · balance ${inr(r.balance_paise ?? 0)}`); setOpenP(false); await onDone();
+    toast(r.split ? `Recorded ${inr(amount)} across ${r.split.length} rooms · reservation balance ${inr(r.balance_paise ?? 0)}` : `Recorded ${inr(amount)} · balance ${inr(r.balance_paise ?? 0)}`); setOpenP(false); await onDone();
   });
   if (!openP) return <div className="actions end" style={{ marginTop: "10px" }}><Btn kind="gold" onClick={() => setOpenP(true)}>Record payment</Btn></div>;
   return <div className="payform" style={{ marginTop: "10px" }}>
-    <Field label="Amount received (₹)" hint={`balance ${inr(d.balance_paise)}: an advance or part-payment is fine`}><input inputMode="decimal" value={f.amount} onChange={(e: any) => setF({ ...f, amount: e.currentTarget.value })} /></Field>
+    <Field label="Amount received (₹)" hint={(d.linked ?? []).length > 1 ? `this room owes ${inr(d.balance_paise)}, the whole reservation ${inr(reservationDue(d))} · record the transfer once, for its full amount: anything above this room's balance goes to the next rooms` : `balance ${inr(d.balance_paise)}: an advance or part-payment is fine`}><input inputMode="decimal" value={f.amount} onChange={(e: any) => setF({ ...f, amount: e.currentTarget.value })} /></Field>
     <Chips label="Paid by" value={f.method} options={methods.map(([value, label]) => ({ value, label }))} onChange={(v) => setF({ ...f, method: v })} />
     {["upi", "bank"].includes(f.method) && <BankPick accounts={refs.accounts} value={f.account_id} onChange={(v) => setF({ ...f, account_id: v })} label="Received into" />}
     <Field label="Date received"><input type="date" value={f.received_on} max={todayIso()} onChange={(e: any) => setF({ ...f, received_on: e.currentTarget.value })} /></Field>

@@ -1,7 +1,7 @@
 import { newRouter, requireCap, requireAny, body, str, optStr, int, date, oneOf } from "../app";
 import { Batch, HttpError, all, one, id, assertPeriodOpen } from "../db";
 import { nowIso, todayIn } from "../domain/dates";
-import { createBooking, cancelBooking, loadBooking, paidOnBooking , amendBooking, requestRefund } from "../services/bookings";
+import { createBooking, cancelBooking, loadBooking, paidOnBooking, linkedParts, amendBooking, requestRefund } from "../services/bookings";
 import { allowed } from "../auth";
 import { formatINR } from "../domain/money";
 import { openCloseouts } from "../services/staah";
@@ -72,12 +72,13 @@ r.get("/:id", requireCap("bookings_read"), async (c) => {
     all(c.env.DB, "SELECT * FROM audit_log WHERE entity = 'booking' AND entity_id = ? ORDER BY at", bk.id),
   ]);
   const paid = await paidOnBooking(c.env.DB, bk.id);
+  const linked = await linkedParts(c.env.DB, p.id, bk.id);
   // OTA commercial terms and gateway fees are the revenue desk's, owner's and CA's; the desks see the stay and what was collected.
   if (!allowed(c.get("actor"), "finance")) {
     for (const k of ["commission_bp", "commission_gst_bp", "commission_rcm_bp", "commission_base", "payment_fee_bp", "payment_fee_base", "tcs_bp", "tds_bp"]) delete (channel as any)?.[k];
     for (const pay of payments as any[]) delete pay.fee_expense_id;
   }
-  return c.json({ booking: bk, guest, channel, rooms, payments, invoices, approvals, audit, paid_paise: paid, balance_paise: bk.gross_paise - paid });
+  return c.json({ booking: bk, guest, channel, rooms, payments, invoices, approvals, audit, paid_paise: paid, balance_paise: bk.gross_paise - paid, linked });
 });
 
 /** Manual direct booking (W2). */
