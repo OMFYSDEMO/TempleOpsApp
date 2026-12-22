@@ -399,6 +399,19 @@ describe("STAAH booking engine (website) confirmations", () => {
     expect((await sql("SELECT room_id FROM room_nights WHERE booking_id = ?", ing.booking_id))[0].room_id).toBe("loc_r2");
   });
 
+  it("a website booking off the tariff approves itself: the guest booked and paid at the website's price", async () => {
+    // ₹21,000 incl. GST for 2 nights = ₹10,500/night, well above the Premium tariff; a hand-made booking at this rate waits for approval.
+    const ing = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@mybookingsite.io", subject: "(Confirmed) Off Tariff Guest Reservation No:1060900000105299-The Meadows Varkala", html: html("1060900000105299", "Off Tariff Guest", "Premium Lawn View", "20 Feb 2027", "22 Feb 2027", "21,000.00") });
+    expect(ing.auto.what).toBe("booked");
+    const bk = (await sql("SELECT status, rate_vs_tariff, approval_mode FROM bookings WHERE id = ?", ing.booking_id))[0];
+    expect(bk).toMatchObject({ status: "approved", rate_vs_tariff: "above", approval_mode: "auto_on_tariff" });
+    const ap = (await sql("SELECT status, note FROM approvals WHERE ref_id = ?", ing.booking_id))[0];
+    expect(ap).toMatchObject({ status: "auto", note: "website booking, paid online" });
+    // A direct booking made by hand at the same rate still goes to the revenue desk.
+    const hand = await ok("prachi", "POST", "/api/bookings", { guest_name: "Hand Made", guest_phone: "9411000201", channel_code: "direct", check_in: "2027-02-24", check_out: "2027-02-26", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 1000000 }] });
+    expect(hand.booking.status).toBe("provisional");
+  });
+
   it("different rooms on different nights: one linked booking per room, and the one Airpay payment split across them", async () => {
     // The layout of a real confirmation (Deluxe 1 night, then Premium 2 nights), as the plain-text part reads.
     const text = `The Meadows Varkala\nmeadowsvarkala@gmail.com\nBOOKING ID\n10609000001999990001\nConfirmed\nGUEST INFORMATION\nSplit Stay Guest\nsplit@example.com\n+91 9811100001\nDear Split Stay Guest ,\nGreetings from The Meadows !\n\nThank you for booking with us.\n\n` +
@@ -507,6 +520,9 @@ describe("booking engine · cancellation of a stay still awaiting approval", () 
     const mail = (status: string) => ({ from: "noreply@mybookingsite.io", subject: `(${status}) Low Rate Reservation No:1060900000107001-The Meadows Varkala`, text: `Booking Confirmation\nBooking ID\n1060900000107001\n${status}\nGuest Information\nLow Rate\nlr@example.com\n+91 09920031314\nThank you for booking with us.\nPremium Lawn View -\nCheck-in\n15 Jun 2027\nCheck-out\n16 Jun 2027\nLow Rate · 2 adults\nTotal\nINR 1.00\nRooms\nPremium Lawn View INR 1.00\nSub Total\nINR 1.00\nTotal\nINR 1.00\nAmount Paid\nINR 0.00` });
     const ing = await ok("prachi", "POST", "/api/inbox/ingest", mail("Confirmed"));
     expect(ing.status).toBe("approved");
+    // Website bookings now approve themselves; this is one booked before that, still waiting on the revenue desk.
+    await sql("UPDATE bookings SET status = 'provisional', approval_mode = 'manual', approved_by = NULL, approved_at = NULL WHERE id = ?", ing.booking_id);
+    await sql("UPDATE approvals SET status = 'pending', decided_by = NULL, decided_at = NULL, note = 'rate_below' WHERE kind = 'booking' AND ref_id = ?", ing.booking_id);
     expect((await sql("SELECT status FROM bookings WHERE id = ?", ing.booking_id))[0].status).toBe("provisional");
     expect((await sql("SELECT status FROM approvals WHERE kind = 'booking' AND ref_id = ?", ing.booking_id))[0].status).toBe("pending");
     const canc = await ok("prachi", "POST", "/api/inbox/ingest", mail("Cancelled"));

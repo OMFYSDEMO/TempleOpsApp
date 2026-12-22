@@ -152,7 +152,7 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
             guest: { name: String(d.guest_name), phone: d.guest_phone ?? null, email: d.guest_email ?? null },
             channelCode: channel.code, externalRef: ref, checkIn: String(g.check_in), checkOut: String(g.check_out),
             rooms: [{ roomId: pl.roomId, nightlyRatePaise: Math.round(Number(exGst) / pl.nights) }],
-            inboxItemId: item.id, isOta: false, adults: g.adults ?? d.adults ?? undefined, children: d.children ?? undefined,
+            inboxItemId: item.id, isOta: false, websitePaid: item.source === "bookingengine", adults: g.adults ?? d.adults ?? undefined, children: d.children ?? undefined,
             notes: `auto-booked from ${item.source} email: ${item.subject} · part ${i + 1} of ${plan.length} (${g.room_name}, ${g.check_in} → ${g.check_out})`,
           });
           ids.push(res.id);
@@ -195,7 +195,7 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
         guest: { name: String(d.guest_name), phone: d.guest_phone ?? null, email: d.guest_email ?? null },
         // Both numbers on the booking, "STAAH id (OTA ref)", so the OTA's own email for it later finds it too.
         channelCode: channel.code, externalRef: item.external_ref && d.ota_ref && d.ota_ref !== item.external_ref ? `${item.external_ref} (${d.ota_ref})` : item.external_ref, checkIn, checkOut, rooms: roomIds.map((roomId, i) => ({ roomId, nightlyRatePaise: rates[i] })),
-        inboxItemId: item.id, isOta: channel.code !== "direct", adults: d.adults ?? undefined, children: d.children ?? undefined, notes: `auto-booked from ${item.source} email: ${item.subject}`,
+        inboxItemId: item.id, isOta: channel.code !== "direct", websitePaid: item.source === "bookingengine", adults: d.adults ?? undefined, children: d.children ?? undefined, notes: `auto-booked from ${item.source} email: ${item.subject}`,
       });
       const b = new Batch(db, actor);
       b.add("UPDATE inbox_items SET status = 'approved', booking_id = ?, auto_applied = 1, auto_note = NULL, reviewed_at = ? WHERE id = ?", result.id, nowIso(), item.id);

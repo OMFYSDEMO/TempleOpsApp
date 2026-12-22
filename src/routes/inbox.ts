@@ -274,7 +274,7 @@ r.post("/:id/approve", async (c) => {
     const result = await createBooking(c.env.DB, actor, p, {
       guest: { name: str(d.guest_name, "guest_name"), phone: d.guest_phone ?? null, email: d.guest_email ?? null },
       channelCode, externalRef: item.external_ref, checkIn, checkOut, rooms: roomIds.map((roomId) => ({ roomId, nightlyRatePaise: nightly })),
-      inboxItemId: item.id, isOta: channelCode !== "direct", notes: `from ${item.source} email ${item.subject}`,
+      inboxItemId: item.id, isOta: channelCode !== "direct", websitePaid: item.source === "bookingengine" && channelCode === "direct", notes: `from ${item.source} email ${item.subject}`,
     });
     const b = new Batch(c.env.DB, actor);
     b.add("UPDATE inbox_items SET status = 'approved', booking_id = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?", result.id, actor.id, nowIso(), item.id);

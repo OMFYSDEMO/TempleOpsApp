@@ -29,6 +29,9 @@ export interface CreateBookingInput {
   notes?: string | null;
   /** OTA bookings arrive already paid/contracted: they bypass the tariff approval but are still audited. */
   isOta?: boolean;
+  /** Booked and paid in full by the guest on the property's own website booking engine, at the price shown there:
+   *  nothing for the revenue desk to approve. */
+  websitePaid?: boolean;
   /** No charge (influencer collaboration, owner's guest): every room at ₹0, the reason recorded. Direct stays only. */
   complimentary?: boolean;
   compReason?: string | null;
@@ -157,7 +160,8 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
 
   const isOta = input.isOta ?? channel.collection_type !== "direct";
   const decision = decideApproval({ autoApproveOnTariff: property.auto_approve_on_tariff === 1, autoApproveMaxRooms: property.auto_approve_max_rooms }, lines, { isOta });
-  const auto = decision.mode === "auto_on_tariff";
+  const websitePaid = !!input.websitePaid && !comp;
+  const auto = decision.mode === "auto_on_tariff" || websitePaid;
 
   const b = new Batch(db, actor);
   const guestId = await findOrCreateGuest(b, property.id, input.guest);
@@ -186,7 +190,7 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
   const summary = `${input.guest.name} · ${channel.name} · ${input.checkIn}→${input.checkOut} · ${input.rooms.length} room(s)${comp ? ` · complimentary: ${compReason}` : ""}`;
   b.add("INSERT INTO approvals (id, property_id, kind, ref_id, summary, amount_paise, status, requested_by, decided_by, decided_at, note) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
     apId, property.id, "booking", bid, summary, roomTotal + gst, auto ? "auto" : "pending", actor?.id ?? null, auto ? (actor?.id ?? null) : null, auto ? now : null,
-    auto ? (isOta ? "ota_parsed" : "on tariff") : decision.reasons.join(","));
+    auto ? (isOta ? "ota_parsed" : decision.mode === "auto_on_tariff" ? "on tariff" : "website booking, paid online") : decision.reasons.join(","));
   if (!auto) await notifyRole(b, property.id, "revenue", "approval_pending", `Booking awaiting approval: ${summary} (${decision.reasons.join(", ")})`, { kind: "booking", id: bid });
   if (input.leadId) {
     b.add("UPDATE leads SET status = 'won', booking_id = ?, hold_expires_at = NULL, updated_at = ? WHERE id = ? AND property_id = ?", bid, now, input.leadId, property.id);
