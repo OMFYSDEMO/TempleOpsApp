@@ -137,6 +137,10 @@ export function parseStaah(rawSubject: string, body: string, year: number): Pars
   // charges and Commission includes its 18% GST. The guest's room charge is the Room Total plus the commission before GST.
   // Recognised by the arithmetic, not the channel name: GST fits the grossed-up total and not the printed one.
   const grossRoom = netOfCommission(roomTotal, taxes, commissionAmt);
+  // Airbnb through STAAH prints the host payout as Room Total and Total (All Inclusive), and Airbnb's service fee
+  // (15.5% + VAT) as the Commission, with no taxes line. What the guest paid, GST included, is payout + fee.
+  const airbnbGross = /airbnb/i.test(channel ?? "") && taxes === null && commissionAmt && roomTotal && (!totalIncl || rupeesToPaise(totalIncl) === rupeesToPaise(roomTotal))
+    ? rupeesToPaise(roomTotal) + rupeesToPaise(commissionAmt) : null;
   const data = {
     channel, ota_ref: otaRef, vendor: grab(body, /VendorName\s*::?\s*([A-Za-z.\- ]+?)\s*(?:,|\n|$)/i), guest_name: guest, room_name: room, room_name_full: roomFull, rooms: roomsN, nights: nightsN,
     // Several room types: every one is listed, with its count and its share of the price.
@@ -144,14 +148,15 @@ export function parseStaah(rawSubject: string, body: string, year: number): Pars
     adults: (roomTypes.length > 1 ? sumOf("adults") : null) ?? (Number(grab(body, /ADULTS\s*\n?\s*(\d+)/i) ?? "0") || null),
     children: (roomTypes.length > 1 ? sumOf("children") || null : null) ?? (Number(grab(body, /CHILDREN\s*\n?\s*(\d+)/i) ?? "0") || null),
     check_in: checkIn, check_out: checkOut,
-    room_total_paise: grossRoom !== null ? grossRoom : roomTotal ? rupeesToPaise(roomTotal) : null, room_total_is_ex_gst: taxes !== null || /ex[- ]?GST|excl/i.test(body),
+    room_total_paise: airbnbGross !== null ? null : grossRoom !== null ? grossRoom : roomTotal ? rupeesToPaise(roomTotal) : null, room_total_is_ex_gst: airbnbGross === null && (taxes !== null || /ex[- ]?GST|excl/i.test(body)),
     ...(grossRoom !== null ? { room_total_net_paise: rupeesToPaise(roomTotal!), room_total_grossed_up: true } : {}),
+    ...(airbnbGross !== null ? { room_total_net_paise: rupeesToPaise(roomTotal!), payout_paise: rupeesToPaise(roomTotal!), guest_total_from_payout: true } : {}),
     taxes_paise: taxes ? rupeesToPaise(taxes) : null,
-    total_incl_gst_paise: grossRoom !== null && taxes ? grossRoom + rupeesToPaise(taxes) : totalIncl ? rupeesToPaise(totalIncl) : null,
+    total_incl_gst_paise: airbnbGross !== null ? airbnbGross : grossRoom !== null && taxes ? grossRoom + rupeesToPaise(taxes) : totalIncl ? rupeesToPaise(totalIncl) : null,
     commission_bp: commissionPct ? Math.round(Number(commissionPct) * 100) : null, commission_paise: commissionAmt ? rupeesToPaise(commissionAmt) : null,
     collection_type: collect, status_text: grab(body, /Bookings?\s*Status\s*:?\s*([A-Za-z ]+?)\s*(?:\n|$)/i),
   };
-  const confidence = guest && checkIn && checkOut && (kind === "cancellation" || data.room_total_paise !== null) ? "high" : "low";
+  const confidence = guest && checkIn && checkOut && (kind === "cancellation" || data.room_total_paise !== null || data.total_incl_gst_paise !== null) ? "high" : "low";
   return { source: "staah", kind, external_ref: ref, data, confidence };
 }
 
