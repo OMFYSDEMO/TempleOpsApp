@@ -13,6 +13,18 @@ async function sign(body: string) {
 describe("Lead hooks", () => {
   beforeAll(async () => { await seed(); });
 
+  it("a guest sending the form twice, or the site posting to both hooks, makes one lead", async () => {
+    const web = (body: Record<string, unknown>) => SELF.fetch(`http://x/hooks/leads/website?key=${KEY}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const a = await (await web({ name: "Double Tap", phone: "9333300002", check_in: "2027-01-01", check_out: "2027-01-02" })).json() as any;
+    const b = await (await web({ name: "Double Tap", phone: "+91 93333 00002", message: "also need pickup" })).json() as any;
+    expect(b).toMatchObject({ id: a.id, duplicate: true });
+    expect((await sql("SELECT notes FROM leads WHERE id = ?", a.id))[0].notes).toContain("pickup");
+    const w = await (await web({ name: "Both Hooks", phone: "9333300003", Reference: "MV-ABC123" })).json() as any;
+    const n = await (await SELF.fetch(`http://x/hooks/leads/neodove?key=${KEY}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event: "lead created", name: "Both Hooks", mobile: "919333300003", Reference: "MV-ABC123", Source: "/contact" }) })).json() as any;
+    expect(n.id).toBe(w.id);
+    expect((await sql("SELECT COUNT(*) AS c FROM leads l JOIN guests g ON g.id = l.guest_id WHERE g.phone LIKE '%9333300003'"))[0].c).toBe(1);
+  });
+
   it("the site's enquiry reference makes a resent enquiry a duplicate, even when it is re-tagged as Google", async () => {
     const send = (extra: Record<string, unknown>) => SELF.fetch(`http://x/hooks/leads/website?key=${KEY}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Replay Guest", phone: "9333300001", message: "Anniversary [Website enquiry 2026-10-11 05:26:45 · Ref MV-67E2E39563C3]", ...extra }) });
     const a = await send({}); expect(a.status).toBe(201);

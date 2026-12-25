@@ -17,6 +17,7 @@ describe("CRM lead hook", () => {
     expect(mapCrmLead({ name: "X", phone: "9", source: "Facebook Lead Ads" }, null).source).toBe("facebook");
     expect(mapCrmLead({ name: "X", phone: "9" }, "website").source).toBe("website");
     expect(mapCrmLead({ name: "X", phone: "9", source: "Justdial" }, null).source).toBe("other");
+    expect(mapCrmLead({ name: "X", phone: "9", Source: "/contact" }, null).source).toBe("website");
   });
 
   it("a delivery opens a lead for sales; the same CRM lead again updates it; a wrong key is refused; an empty payload is kept and skipped", async () => {

@@ -15,8 +15,19 @@ async function createLeadFromHook(env: Env, propertyId: string, lead: { source: 
     const dup = await one(env.DB, "SELECT id FROM leads WHERE property_id = ? AND external_ref = ? AND (source = ? OR external_ref LIKE 'web:%')", propertyId, lead.external_ref, lead.source);
     if (dup) return { id: (dup as any).id, duplicate: true };
   }
-  const b = new Batch(env.DB, null);
   const phone = normalisePhone(lead.phone);
+  // The same guest sending the form again (double tap, chat retry, or the site posting to two hooks) within 7 days
+  // is one enquiry: the open lead gets the new note, no second card.
+  if (phone) {
+    const open = await one<{ id: string; notes: string | null; external_ref: string | null }>(env.DB, "SELECT l.id, l.notes, l.external_ref FROM leads l JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND substr(g.phone, -10) = substr(?, -10) AND l.status NOT IN ('won','lost') AND l.created_at >= datetime('now', '-7 days') ORDER BY l.created_at DESC LIMIT 1", propertyId, phone);
+    if (open) {
+      const note = lead.notes && !(open.notes ?? "").includes(lead.notes) ? lead.notes : null;
+      await env.DB.prepare("UPDATE leads SET notes = CASE WHEN ? IS NULL THEN notes WHEN notes IS NULL OR notes = '' THEN ? ELSE notes || char(10) || ? END, external_ref = COALESCE(external_ref, ?), check_in = COALESCE(check_in, ?), check_out = COALESCE(check_out, ?), updated_at = datetime('now') WHERE id = ?")
+        .bind(note, note, note, lead.external_ref ?? null, lead.check_in || null, lead.check_out || null, open.id).run();
+      return { id: open.id, duplicate: true };
+    }
+  }
+  const b = new Batch(env.DB, null);
   let guestId = phone ? ((await one<{ id: string }>(env.DB, "SELECT id FROM guests WHERE property_id = ? AND phone = ?", propertyId, phone))?.id ?? null) : null;
   if (!guestId) { guestId = id("gst"); b.add("INSERT INTO guests (id, property_id, name, phone, email) VALUES (?,?,?,?,?)", guestId, propertyId, lead.name, phone, lead.email ?? null); }
   const sales = await one<{ id: string }>(env.DB, "SELECT id FROM users WHERE property_id = ? AND role = 'sales' AND active = 1 ORDER BY created_at LIMIT 1", propertyId);
@@ -26,7 +37,12 @@ async function createLeadFromHook(env: Env, propertyId: string, lead: { source: 
     lid, propertyId, guestId, lead.source, lead.check_in ?? null, lead.check_out ?? null, lead.rooms ?? 1, lead.adults ?? 2, lead.notes ?? null, sales?.id ?? null, lead.external_ref ?? null, clip(lead.campaign), clip(lead.utm_source), clip(lead.utm_medium), clip(lead.ad_name));
   await notifyRole(b, propertyId, "sales", "lead_new", `New ${lead.source} lead: ${lead.name}`, { kind: "lead", id: lid });
   b.audit("lead.create", "lead", lid, null, { source: lead.source, via: "hook" });
-  await b.run();
+  try { await b.run(); }
+  catch (e) {
+    // Two hooks delivering the same website enquiry at the same moment: the second insert hits the unique reference.
+    if (lead.external_ref && /UNIQUE/i.test(String(e))) { const d = await one<{ id: string }>(env.DB, "SELECT id FROM leads WHERE property_id = ? AND external_ref = ?", propertyId, lead.external_ref); if (d) return { id: d.id, duplicate: true }; }
+    throw e;
+  }
   return { id: lid, duplicate: false };
 }
 
@@ -47,7 +63,8 @@ r.post("/leads/website", async (c) => {
   // A visitor who came from a Google ad (gclid, or utm_source=google) is a Google lead, not a plain website one.
   const fromGoogle = !!x.gclid || /google/i.test(String(x.utm_source ?? ""));
   // The site's own enquiry reference (MV-…) makes a resend or a replay of old enquiries a duplicate, not a new card.
-  const siteRef = String(x.ref ?? x.reference ?? x.enquiry_ref ?? "").trim() || (String(x.message ?? x.notes ?? "").match(/\bRef (MV-[A-Za-z0-9]+)/)?.[1] ?? "");
+  const xl: Record<string, unknown> = Object.fromEntries(Object.entries(x).map(([k, v]) => [k.toLowerCase(), v]));
+  const siteRef = String(xl.ref ?? xl.reference ?? xl.enquiry_ref ?? xl.enquiry_id ?? "").trim() || (String(x.message ?? x.notes ?? "").match(/\bRef (MV-[A-Za-z0-9]+)/)?.[1] ?? "");
   const res = await createLeadFromHook(c.env, propertyId, { campaign: x.campaign ?? x.utm_campaign ?? null, utm_source: x.utm_source ?? null, utm_medium: x.utm_medium ?? null, ad_name: x.utm_content ?? x.ad ?? null, source: fromGoogle ? "google" : "website", name: String(x.name), phone: x.phone, email: x.email, check_in: x.check_in, check_out: x.check_out, rooms: x.rooms ? Number(x.rooms) : null, adults: x.adults ? Number(x.adults) : null, notes: x.message ?? x.notes ?? null, external_ref: siteRef ? `web:${siteRef.slice(0, 60)}` : null });
   return c.json(res, res.duplicate ? 200 : 201);
 });
@@ -84,7 +101,7 @@ export function mapCrmLead(payload: any, fallbackSource: string | null) {
   const phone = pickKey(f, "phone", "mobile", "phone_number", "mobile_number", "contact_number", "contact", "whatsapp", "whatsapp_number", "customer_mobile", "phone_no", "mobile_no");
   const email = pickKey(f, "email", "email_id", "customer_email");
   const rawSource = (pickKey(f, "source", "lead_source", "channel", "platform", "origin", "medium") ?? fallbackSource ?? "other").toLowerCase();
-  const source = CRM_SOURCES[rawSource] ?? (Object.entries(CRM_SOURCES).find(([k]) => rawSource.includes(k))?.[1] ?? "other");
+  const source = rawSource.startsWith("/") || /^https?:|meadowsvarkala|contact|enquiry form/.test(rawSource) ? "website" : CRM_SOURCES[rawSource] ?? (Object.entries(CRM_SOURCES).find(([k]) => rawSource.includes(k))?.[1] ?? "other");
   const campaign = pickKey(f, "campaign", "campaign_name", "utm_campaign", "ad_campaign", "lead_campaign", "campaign_title");
   const adName = pickKey(f, "ad_name", "ad", "utm_content", "adset_name", "creative");
   const externalRef = pickKey(f, "lead_id", "id", "leadid", "external_id", "neodove_lead_id", "uid", "reference");
@@ -113,8 +130,8 @@ async function crmHook(c: any, hook: string) {
   if (!m.name && !m.phone) { await record("skipped:no name or phone", null, null); return c.json({ ok: false, skipped: "no name or phone in the payload", delivery: did }, 202); }
   const phone = normalisePhone(m.phone);
   // Same CRM lead again (an update) → refresh the note on the open lead; never a second card.
-  let existing: any = m.external_ref ? await one(c.env.DB, "SELECT id, status, notes FROM leads WHERE property_id = ? AND external_ref = ? AND source = ?", propertyId, `${hook}:${m.external_ref}`, m.source) : null;
-  if (!existing && phone) existing = await one(c.env.DB, "SELECT id, status, notes FROM leads WHERE property_id = ? AND guest_id IN (SELECT id FROM guests WHERE property_id = ? AND phone = ?) AND status NOT IN ('won','lost') AND created_at >= datetime('now', '-30 days') ORDER BY created_at DESC LIMIT 1", propertyId, propertyId, phone);
+  let existing: any = m.external_ref ? await one(c.env.DB, "SELECT id, status, notes FROM leads WHERE property_id = ? AND (external_ref = ? OR external_ref = ?)", propertyId, `${hook}:${m.external_ref}`, `web:${m.external_ref}`) : null;
+  if (!existing && phone) existing = await one(c.env.DB, "SELECT id, status, notes FROM leads WHERE property_id = ? AND guest_id IN (SELECT id FROM guests WHERE property_id = ? AND substr(phone, -10) = substr(?, -10)) AND status NOT IN ('won','lost') AND created_at >= datetime('now', '-30 days') ORDER BY created_at DESC LIMIT 1", propertyId, propertyId, phone);
   if (existing) {
     const b = new Batch(c.env.DB, null);
     const addition = [m.disposition ? `CRM stage: ${m.disposition}` : null, m.notes && !(existing.notes ?? "").includes(m.notes) ? m.notes : null].filter(Boolean).join(" · ");
@@ -125,7 +142,7 @@ async function crmHook(c: any, hook: string) {
     await record(addition ? "updated" : "duplicate", existing.id, null);
     return c.json({ id: existing.id, duplicate: true, delivery: did }, 200);
   }
-  const res = await createLeadFromHook(c.env, propertyId, { source: m.source, name: m.name ?? `CRM lead ${m.phone ?? ""}`.trim(), phone: m.phone, email: m.email, check_in: m.check_in, check_out: m.check_out, rooms: m.rooms, adults: m.adults, notes: m.notes, external_ref: m.external_ref ? `${hook}:${m.external_ref}` : null, campaign: m.campaign, ad_name: m.ad_name, utm_source: m.utm_source, utm_medium: m.utm_medium });
+  const res = await createLeadFromHook(c.env, propertyId, { source: m.source, name: m.name ?? `CRM lead ${m.phone ?? ""}`.trim(), phone: m.phone, email: m.email, check_in: m.check_in, check_out: m.check_out, rooms: m.rooms, adults: m.adults, notes: m.notes, external_ref: m.external_ref ? (/^MV-/i.test(m.external_ref) ? `web:${m.external_ref}` : `${hook}:${m.external_ref}`) : null, campaign: m.campaign, ad_name: m.ad_name, utm_source: m.utm_source, utm_medium: m.utm_medium });
   await record(res.duplicate ? "duplicate" : "created", res.id, null);
   return c.json({ ...res, delivery: did }, res.duplicate ? 200 : 201);
 }
