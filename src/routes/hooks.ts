@@ -12,7 +12,7 @@ const r = new Hono<{ Bindings: Env }>();
 
 async function createLeadFromHook(env: Env, propertyId: string, lead: { source: string; name: string; phone?: string | null; email?: string | null; check_in?: string | null; check_out?: string | null; rooms?: number | null; adults?: number | null; notes?: string | null; external_ref?: string | null; campaign?: string | null; utm_source?: string | null; utm_medium?: string | null; ad_name?: string | null }) {
   if (lead.external_ref) {
-    const dup = await one(env.DB, "SELECT id FROM leads WHERE property_id = ? AND source = ? AND external_ref = ?", propertyId, lead.source, lead.external_ref);
+    const dup = await one(env.DB, "SELECT id FROM leads WHERE property_id = ? AND external_ref = ? AND (source = ? OR external_ref LIKE 'web:%')", propertyId, lead.external_ref, lead.source);
     if (dup) return { id: (dup as any).id, duplicate: true };
   }
   const b = new Batch(env.DB, null);
@@ -46,7 +46,9 @@ r.post("/leads/website", async (c) => {
   if (!x.name) throw new HttpError(400, "name required");
   // A visitor who came from a Google ad (gclid, or utm_source=google) is a Google lead, not a plain website one.
   const fromGoogle = !!x.gclid || /google/i.test(String(x.utm_source ?? ""));
-  const res = await createLeadFromHook(c.env, propertyId, { campaign: x.campaign ?? x.utm_campaign ?? null, utm_source: x.utm_source ?? null, utm_medium: x.utm_medium ?? null, ad_name: x.utm_content ?? x.ad ?? null, source: fromGoogle ? "google" : "website", name: String(x.name), phone: x.phone, email: x.email, check_in: x.check_in, check_out: x.check_out, rooms: x.rooms ? Number(x.rooms) : null, adults: x.adults ? Number(x.adults) : null, notes: x.message ?? x.notes ?? null });
+  // The site's own enquiry reference (MV-…) makes a resend or a replay of old enquiries a duplicate, not a new card.
+  const siteRef = String(x.ref ?? x.reference ?? x.enquiry_ref ?? "").trim() || (String(x.message ?? x.notes ?? "").match(/\bRef (MV-[A-Za-z0-9]+)/)?.[1] ?? "");
+  const res = await createLeadFromHook(c.env, propertyId, { campaign: x.campaign ?? x.utm_campaign ?? null, utm_source: x.utm_source ?? null, utm_medium: x.utm_medium ?? null, ad_name: x.utm_content ?? x.ad ?? null, source: fromGoogle ? "google" : "website", name: String(x.name), phone: x.phone, email: x.email, check_in: x.check_in, check_out: x.check_out, rooms: x.rooms ? Number(x.rooms) : null, adults: x.adults ? Number(x.adults) : null, notes: x.message ?? x.notes ?? null, external_ref: siteRef ? `web:${siteRef.slice(0, 60)}` : null });
   return c.json(res, res.duplicate ? 200 : 201);
 });
 

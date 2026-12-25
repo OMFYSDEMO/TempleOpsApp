@@ -13,6 +13,14 @@ async function sign(body: string) {
 describe("Lead hooks", () => {
   beforeAll(async () => { await seed(); });
 
+  it("the site's enquiry reference makes a resent enquiry a duplicate, even when it is re-tagged as Google", async () => {
+    const send = (extra: Record<string, unknown>) => SELF.fetch(`http://x/hooks/leads/website?key=${KEY}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Replay Guest", phone: "9333300001", message: "Anniversary [Website enquiry 2026-10-11 05:26:45 · Ref MV-67E2E39563C3]", ...extra }) });
+    const a = await send({}); expect(a.status).toBe(201);
+    const b = await send({ utm_source: "google" }); expect(b.status).toBe(200);
+    expect((await b.json() as any).duplicate).toBe(true);
+    expect((await sql("SELECT external_ref FROM leads WHERE id = ?", (await a.json() as any).id))[0].external_ref).toBe("web:MV-67E2E39563C3");
+  });
+
   it("website enquiry: JSON or form-encoded, gated by the key, assigned to sales", async () => {
     expect((await SELF.fetch("http://x/hooks/leads/website?key=wrong", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Nobody" }) })).status).toBe(401);
     const r = await SELF.fetch(`http://x/hooks/leads/website?key=${KEY}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Web Guest", phone: "9333333333", email: "web@example.com", check_in: "2027-03-01", check_out: "2027-03-03", rooms: 2, adults: 4, message: "Anniversary trip" }) });
