@@ -18,7 +18,7 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
   const act = (id: string, verb: string, body?: unknown, msg?: string) => run(async () => { const r = await post(`/leads/${id}/${verb}`, body); await q.reload(); return r; }, msg);
   return <>
     <h1>Leads <small>every enquiry from first contact to booking; a lost lead needs a reason</small></h1>
-    <div className="actions" style={{ marginBottom: "10px" }}><Chips value={filter} options={[{ value: "", label: "Open" }, { value: "new", label: "New" }, { value: "quoted", label: "Quoted" }, { value: "hold", label: "Hold" }, { value: "won", label: "Won" }, { value: "lost", label: "Lost" }]} onChange={(v) => setFilter(v || null)} /><span className="spacer" /><Btn kind="primary" onClick={() => setShowNew(!showNew)}>+ Lead</Btn></div>
+    <div className="actions" style={{ marginBottom: "10px" }}><Chips value={filter} options={[{ value: "", label: "Open" }, { value: "followup", label: "Follow-ups" }, { value: "new", label: "New" }, { value: "quoted", label: "Quoted" }, { value: "hold", label: "Hold" }, { value: "won", label: "Won" }, { value: "lost", label: "Lost" }]} onChange={(v) => setFilter(v || null)} /><span className="spacer" /><Btn kind="primary" onClick={() => setShowNew(!showNew)}>+ Lead</Btn></div>
     {showNew && <Card title="New lead · 3 taps + a name"><Chips value={newLead.source} options={SOURCES.map(([v, l]) => ({ value: v, label: l }))} onChange={(v) => setNewLead({ ...newLead, source: v })} />
       <div className="grid two"><Field label="Name"><input value={newLead.name} onChange={(e: any) => setNewLead({ ...newLead, name: e.currentTarget.value })} /></Field><Field label="Phone"><input inputMode="tel" value={newLead.phone} onChange={(e: any) => setNewLead({ ...newLead, phone: e.currentTarget.value })} /></Field>
       <Field label="Check-in"><input type="date" value={newLead.check_in} onChange={(e: any) => setNewLead({ ...newLead, check_in: e.currentTarget.value })} /></Field><Field label="Check-out"><input type="date" value={newLead.check_out} onChange={(e: any) => setNewLead({ ...newLead, check_out: e.currentTarget.value })} /></Field>
@@ -27,10 +27,13 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
       <div className="actions end"><Btn onClick={() => setShowNew(false)}>Cancel</Btn><Btn kind="primary" onClick={create}>Save lead</Btn></div></Card>}
     {!q.data ? <Loading error={q.error} /> : q.data.leads.length === 0 ? <Empty>No leads{filter ? ` in ${filter}` : " open"}.</Empty> : q.data.leads.map((l: any) => {
       const quote = l.quote_json ? JSON.parse(l.quote_json) : null;
-      const overdue = l.status === "new" && Date.now() - new Date(l.created_at.replace(" ", "T") + "Z").getTime() > 15 * 60000;
+      const fuDue = l.follow_up_at && !["won", "lost"].includes(l.status) && Date.parse(l.follow_up_at) <= Date.now();
+      const overdue = (l.status === "new" && Date.now() - new Date(l.created_at.replace(" ", "T") + "Z").getTime() > 15 * 60000) || (fuDue && Date.now() - Date.parse(l.follow_up_at) > 2 * 3_600_000);
       const sel = quoteRooms[l.id] ?? [];
-      return <Card key={l.id} tone={overdue ? "bad" : undefined} title={<>{l.source} · {l.guest_name} <Status s={l.status} />{l.campaign && <span className="roomchips"> <i>{l.campaign}</i></span>}</>} sub={<>age {ago(l.created_at)} · {l.assigned_name ?? "unassigned"}{overdue ? " · overdue" : ""} · {l.past_stays ? `${l.past_stays} past stay(s)` : "new guest (no stays yet)"}</>}>
+      return <Card key={l.id} tone={overdue ? "bad" : fuDue ? "amb" : undefined} title={<>{l.source} · {l.guest_name} <Status s={l.status} />{l.campaign && <span className="roomchips"> <i>{l.campaign}</i></span>}</>} sub={<>age {ago(l.created_at)} · {l.assigned_name ?? "unassigned"}{overdue ? " · overdue" : ""} · {l.past_stays ? `${l.past_stays} past stay(s)` : "new guest (no stays yet)"}</>}>
         <div className="muted">{l.check_in ? `${fmtDate(l.check_in)} → ${fmtDate(l.check_out)}` : "dates not set"} · {l.rooms_wanted} room(s) · {l.adults} adults{l.guest_phone ? ` · +${l.guest_phone}` : ""}</div>
+        {l.notes && <div className="muted" style={{ whiteSpace: "pre-wrap", marginTop: "4px" }}>{l.notes}</div>}
+        {!["won", "lost"].includes(l.status) && <FollowUp l={l} due={!!fuDue} onDone={q.reload} />}
         {quote && <div style={{ marginTop: "8px" }}>{quote.lines.map((x: any) => <Row key={x.room_id} label={`${x.room_name} × ${x.nights} night(s) @ ${inr(x.nightly_rate_paise)}`} value={inr(x.room_total_paise)} />)}{quote.gst_paise > 0 && <Row label="GST" value={inr(quote.gst_paise)} />}<Row strong label={<>Total{quote.on_tariff ? " · on tariff" : " · OFF tariff"}{l.quote_expires_at ? ` · valid till ${new Date(l.quote_expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</>} value={inr(quote.total_paise)} />{quote.availability_conflicts?.length > 0 && <div className="muted" style={{ color: "var(--bad)" }}>⚠ {quote.availability_conflicts.length} room-night(s) already taken</div>}</div>}
         {l.status === "hold" && <div className="muted">Hold expires {new Date(l.hold_expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} · rooms blocked in inventory</div>}
         {l.status === "lost" && <div className="muted">Lost · reason: {l.lost_reason}</div>}
@@ -46,6 +49,48 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
     })}
     <Card title="Funnel · measured from the books" sub="conversion and revenue per source, not call counts">{!funnel.data ? <Loading /> : funnel.data.funnel.length === 0 ? <Empty>No leads yet.</Empty> : <ScrollX><table className="t"><thead><tr><th>Source</th><th className="num">Leads</th><th className="num">Open</th><th className="num">Won</th><th className="num">Lost</th><th className="num">Revenue</th></tr></thead><tbody>{funnel.data.funnel.map((f: any) => <tr key={f.source}><td>{f.source}</td><td className="num">{f.leads}</td><td className="num">{f.open}</td><td className="num">{f.won}</td><td className="num">{f.lost}</td><td className="num">{inr(f.revenue_paise)}</td></tr>)}</tbody></table></ScrollX>}</Card>
   </>;
+}
+
+const fmtWhen = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+/** India local "YYYY-MM-DDTHH:MM" for a datetime-local input, n minutes from now or at a given hour on a later day. */
+function istLocal(opts: { minutes?: number; days?: number; hour?: number }): string {
+  const ist = new Date(Date.now() + 330 * 60000 + (opts.minutes ?? 0) * 60000);
+  if (opts.days !== undefined) { ist.setUTCDate(ist.getUTCDate() + opts.days); ist.setUTCHours(opts.hour ?? 10, 0, 0, 0); }
+  return ist.toISOString().slice(0, 16);
+}
+const QUICK = [{ label: "In 2 h", v: () => istLocal({ minutes: 120 }) }, { label: "This evening 6 pm", v: () => istLocal({ days: 0, hour: 18 }) }, { label: "Tomorrow 10 am", v: () => istLocal({ days: 1, hour: 10 }) }, { label: "In 3 days", v: () => istLocal({ days: 3, hour: 10 }) }, { label: "Next week", v: () => istLocal({ days: 7, hour: 10 }) }];
+
+/** Follow-up reminder on a lead: when to call or message again, what was said, and the log of every contact. */
+function FollowUp({ l, due, onDone }: { l: any; due: boolean; onDone: () => Promise<void> }) {
+  const [mode, setMode] = useState<null | "set" | "done">(null);
+  const [at, setAt] = useState(""); const [note, setNote] = useState(""); const [outcome, setOutcome] = useState("");
+  const [log, setLog] = useState<any[] | null>(null);
+  const reset = () => { setMode(null); setAt(""); setNote(""); setOutcome(""); setLog(null); };
+  const save = () => run(async () => {
+    if (mode === "set") await post(`/leads/${l.id}/follow-up`, { at, note: note || null });
+    else await post(`/leads/${l.id}/follow-up/done`, { outcome, next_at: at || null, next_note: note || null });
+    reset(); await onDone();
+  }, mode === "set" ? "Follow-up scheduled" : "Logged");
+  const quick = <div className="chips">{QUICK.map((qk) => <button type="button" key={qk.label} className="chip" onClick={() => setAt(qk.v())}>{qk.label}</button>)}</div>;
+  return <div style={{ marginTop: "8px" }}>
+    <div className="actions" style={{ alignItems: "center" }}>
+      <span className={due ? "" : "muted"} style={due ? { color: "var(--bad)", fontWeight: 600 } : undefined}>
+        {l.follow_up_at ? <>⏰ {due ? "Follow-up due" : "Next follow-up"} {fmtWhen(l.follow_up_at)}{l.follow_up_note ? ` · ${l.follow_up_note}` : ""}</> : "No follow-up scheduled"}
+      </span>
+      <span className="spacer" />
+      <Btn small onClick={() => setMode(mode === "done" ? null : "done")}>Log call / message</Btn>
+      <Btn small onClick={() => setMode(mode === "set" ? null : "set")}>{l.follow_up_at ? "Move follow-up" : "Set follow-up"}</Btn>
+      <Btn small onClick={async () => { if (log) { setLog(null); return; } const r: any = await get(`/leads/${l.id}/activity`); setLog(r.activity); }}>{log ? "Hide history" : "History"}</Btn>
+    </div>
+    {mode && <div className="grid two" style={{ marginTop: "6px" }}>
+      {mode === "done" && <Field label="What happened" hint="e.g. called, no answer · sent photos · wants Executive, will confirm"><input value={outcome} onChange={(e: any) => setOutcome(e.currentTarget.value)} /></Field>}
+      <Field label={mode === "done" ? "Next follow-up (optional)" : "Follow up at"}><input type="datetime-local" value={at} onChange={(e: any) => setAt(e.currentTarget.value)} /></Field>
+      <div style={{ gridColumn: "1 / -1" }}>{quick}</div>
+      <Field label="Reminder note" hint="what to do then, e.g. send revised quote"><input value={note} onChange={(e: any) => setNote(e.currentTarget.value)} /></Field>
+      <div className="actions end" style={{ gridColumn: "1 / -1" }}><Btn onClick={reset}>Cancel</Btn><Btn kind="primary" disabled={mode === "set" ? !at : !outcome.trim()} onClick={save}>Save</Btn></div>
+    </div>}
+    {log && <div style={{ marginTop: "6px" }}>{log.length === 0 ? <div className="muted">No calls or follow-ups logged yet.</div> : log.map((a: any, i: number) => <div className="sub" key={i}>{fmtDateTime(a.at)} · {a.user_name ?? "—"} · {a.kind === "follow_up_done" ? "✓ " : a.kind === "follow_up_set" ? "⏰ " : ""}{a.text ?? ""}{a.next_at ? ` → next ${fmtWhen(a.next_at)}` : ""}</div>)}</div>}
+  </div>;
 }
 
 export function Inbox({ me, refs }: { me: Me; refs: Ref }) {

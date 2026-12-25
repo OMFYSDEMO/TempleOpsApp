@@ -193,7 +193,7 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
     auto ? (isOta ? "ota_parsed" : decision.mode === "auto_on_tariff" ? "on tariff" : "website booking, paid online") : decision.reasons.join(","));
   if (!auto) await notifyRole(b, property.id, "revenue", "approval_pending", `Booking awaiting approval: ${summary} (${decision.reasons.join(", ")})`, { kind: "booking", id: bid });
   if (input.leadId) {
-    b.add("UPDATE leads SET status = 'won', booking_id = ?, hold_expires_at = NULL, updated_at = ? WHERE id = ? AND property_id = ?", bid, now, input.leadId, property.id);
+    b.add("UPDATE leads SET status = 'won', booking_id = ?, hold_expires_at = NULL, follow_up_at = NULL, updated_at = ? WHERE id = ? AND property_id = ?", bid, now, input.leadId, property.id);
     b.audit("lead.won", "lead", input.leadId, null, { booking_id: bid });
   }
   b.audit("booking.create", "booking", bid, null, { status, channel: channel.code, check_in: input.checkIn, check_out: input.checkOut, gross_paise: roomTotal + gst, rate_vs_tariff: worst, approval: decision });

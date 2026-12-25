@@ -45,6 +45,14 @@ export async function runCron(env: Env) {
       await notifyRole(b, p.id, "revenue", "lead_escalation", `${l.name ?? "A lead"} unanswered for ${p.lead_escalate_minutes} min`, { kind: "lead", id: l.id });
       b.add("UPDATE leads SET escalated_at = ? WHERE id = ?", now, l.id);
     }
+    // Follow-ups due: remind the salesperson who owns the lead (or every sales user), once per scheduled time.
+    const dueFollowUps = await all<any>(env.DB, "SELECT l.id, l.assigned_to, l.follow_up_note, g.name FROM leads l LEFT JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND l.status NOT IN ('won','lost') AND l.follow_up_at IS NOT NULL AND l.follow_up_at <= ? AND l.follow_up_notified_at IS NULL", p.id, now);
+    for (const l of dueFollowUps) {
+      const msg = `Follow up now: ${l.name ?? "a lead"}${l.follow_up_note ? ` · ${l.follow_up_note}` : ""}`;
+      if (l.assigned_to) notifyUser(b, p.id, l.assigned_to, "lead_follow_up", msg, { kind: "lead", id: l.id });
+      else await notifyRole(b, p.id, "sales", "lead_follow_up", msg, { kind: "lead", id: l.id });
+      b.add("UPDATE leads SET follow_up_notified_at = ? WHERE id = ?", now, l.id);
+    }
     // Inbox items still waiting that were read by an older parser: read them again, so a template fix reaches old cards.
     const stale = await all<any>(env.DB, "SELECT id FROM inbox_items WHERE property_id = ? AND status IN ('pending','routed') AND auto_applied = 0 AND raw_key IS NOT NULL AND (parser_version IS NULL OR parser_version != ?) ORDER BY received_at LIMIT 20", p.id, PARSER_VERSION);
     for (const it of stale) { try { await reparseItem(env, p.id, it.id, null); } catch (e) { console.error("inbox re-read failed", it.id, e); } }

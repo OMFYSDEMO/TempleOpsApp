@@ -16,6 +16,16 @@ const LOST = ["dates", "price", "no_reply", "expired", "other"] as const;
 r.get("/", async (c) => {
   const p = c.get("property");
   const status = c.req.query("status");
+  if (status === "followup") {
+    // Follow-ups: every open lead with a call-back scheduled, the most urgent first.
+    const rows = await all(c.env.DB,
+      `SELECT l.*, g.name AS guest_name, g.phone AS guest_phone, u.name AS assigned_name,
+              (SELECT COUNT(*) FROM bookings b WHERE b.guest_id = l.guest_id AND b.status IN ('checked_out')) AS past_stays
+       FROM leads l LEFT JOIN guests g ON g.id = l.guest_id LEFT JOIN users u ON u.id = l.assigned_to
+       WHERE l.property_id = ? AND l.follow_up_at IS NOT NULL AND l.status NOT IN ('won','lost')
+       ORDER BY l.follow_up_at LIMIT 200`, p.id);
+    return c.json({ leads: rows, now: nowIso() });
+  }
   const rows = await all(c.env.DB,
     `SELECT l.*, g.name AS guest_name, g.phone AS guest_phone, u.name AS assigned_name,
             (SELECT COUNT(*) FROM bookings b WHERE b.guest_id = l.guest_id AND b.status IN ('checked_out')) AS past_stays
@@ -65,6 +75,18 @@ r.post("/", async (c) => {
   return c.json({ id: lid, guest_id: guestId }, 201);
 });
 
+/** "2026-12-28T16:00" is read in the property's time (India); a value with Z or an offset is taken as it is. */
+export function parseFollowUpAt(v: unknown): string {
+  const s = typeof v === "string" ? v.trim() : "";
+  let ms = NaN;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(s)) ms = Date.parse(`${s.length === 16 ? `${s}:00` : s}+05:30`);
+  else if (/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:\d{2})$/.test(s)) ms = Date.parse(s);
+  if (Number.isNaN(ms)) throw new HttpError(400, "at: give a date and time, e.g. 2026-12-28T16:00");
+  if (ms < Date.now() - 5 * 60_000) throw new HttpError(400, "the follow-up time has already passed");
+  if (ms > Date.now() + 180 * 86_400_000) throw new HttpError(400, "a follow-up can be at most 6 months ahead");
+  return new Date(ms).toISOString();
+}
+
 async function loadLead(db: D1Database, propertyId: string, leadId: string) {
   const l = await one<any>(db, "SELECT l.*, g.name AS guest_name, g.phone AS guest_phone FROM leads l LEFT JOIN guests g ON g.id = l.guest_id WHERE l.id = ? AND l.property_id = ?", leadId, propertyId);
   if (!l) throw new HttpError(404, "lead not found");
@@ -80,6 +102,46 @@ r.post("/:id/contacted", async (c) => {
   b.audit("lead.contacted", "lead", l.id, { status: l.status }, { status: "contacted" });
   await b.run();
   return c.json({ ok: true });
+});
+
+/** Schedule (or move) the next follow-up: when to call or message the guest again, and what about. */
+r.post("/:id/follow-up", async (c) => {
+  const p = c.get("property"); const actor = c.get("actor"); const l = await loadLead(c.env.DB, p.id, c.req.param("id"));
+  if (["won", "lost"].includes(l.status)) throw new HttpError(409, `lead is ${l.status}`);
+  const x = await body(c);
+  const at = parseFollowUpAt(x.at);
+  const note = optStr(x.note, "note");
+  const b = new Batch(c.env.DB, actor);
+  b.add("UPDATE leads SET follow_up_at = ?, follow_up_note = ?, follow_up_notified_at = NULL, assigned_to = COALESCE(assigned_to, ?), updated_at = ? WHERE id = ?", at, note, actor.role === "sales" ? actor.id : null, nowIso(), l.id);
+  b.add("INSERT INTO lead_activity (id, property_id, lead_id, user_id, kind, text, next_at) VALUES (?,?,?,?,'follow_up_set',?,?)", id("lac"), p.id, l.id, actor.id, note, at);
+  b.audit("lead.follow_up", "lead", l.id, { follow_up_at: l.follow_up_at }, { follow_up_at: at, note });
+  await b.run();
+  return c.json({ follow_up_at: at });
+});
+
+/** Done: what happened on the call or message, and optionally when to follow up next. A new lead counts as contacted. */
+r.post("/:id/follow-up/done", async (c) => {
+  const p = c.get("property"); const actor = c.get("actor"); const l = await loadLead(c.env.DB, p.id, c.req.param("id"));
+  if (["won", "lost"].includes(l.status)) throw new HttpError(409, `lead is ${l.status}`);
+  const x = await body(c);
+  const outcome = str(x.outcome, "outcome");
+  const next = x.next_at ? parseFollowUpAt(x.next_at) : null;
+  const nextNote = next ? optStr(x.next_note, "next_note") : null;
+  const now = nowIso();
+  const b = new Batch(c.env.DB, actor);
+  b.add(`UPDATE leads SET follow_up_at = ?, follow_up_note = ?, follow_up_notified_at = NULL,
+         status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, first_response_at = COALESCE(first_response_at, ?), updated_at = ? WHERE id = ?`, next, nextNote, now, now, l.id);
+  b.add("INSERT INTO lead_activity (id, property_id, lead_id, user_id, kind, text, next_at) VALUES (?,?,?,?,'follow_up_done',?,?)", id("lac"), p.id, l.id, actor.id, outcome, next);
+  b.audit("lead.follow_up_done", "lead", l.id, { follow_up_at: l.follow_up_at, status: l.status }, { outcome, next_at: next });
+  await b.run();
+  return c.json({ ok: true, follow_up_at: next });
+});
+
+/** The call and message log of one lead, newest first. */
+r.get("/:id/activity", async (c) => {
+  const p = c.get("property"); const l = await loadLead(c.env.DB, p.id, c.req.param("id"));
+  const rows = await all(c.env.DB, "SELECT a.kind, a.text, a.next_at, a.at, u.name AS user_name FROM lead_activity a LEFT JOIN users u ON u.id = a.user_id WHERE a.lead_id = ? ORDER BY a.at DESC, a.rowid DESC LIMIT 50", l.id);
+  return c.json({ activity: rows });
 });
 
 /** Compose a quote from the rate card: rooms × nights at tariff, GST per night. Nothing is held yet. */
@@ -166,7 +228,7 @@ r.post("/:id/lost", async (c) => {
   const reason = oneOf(x.reason, "reason", LOST);
   const b = new Batch(c.env.DB, c.get("actor"));
   b.add("DELETE FROM room_nights WHERE property_id = ? AND lead_id = ?", p.id, l.id);
-  b.add("UPDATE leads SET status = 'lost', lost_reason = ?, hold_expires_at = NULL, updated_at = ? WHERE id = ?", reason, nowIso(), l.id);
+  b.add("UPDATE leads SET status = 'lost', lost_reason = ?, hold_expires_at = NULL, follow_up_at = NULL, updated_at = ? WHERE id = ?", reason, nowIso(), l.id);
   b.audit("lead.lost", "lead", l.id, { status: l.status }, { status: "lost", reason });
   await b.run();
   return c.json({ ok: true });

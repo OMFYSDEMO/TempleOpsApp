@@ -22,7 +22,7 @@ export const ESCALATE_TO: Record<string, string | null> = { sales: "revenue", pr
 
 /** Hours an item may wait before it is overdue. Start loose; tighten once the slip report shows what is normal. */
 export const TOLERANCE: Record<string, number> = {
-  inbox: 2, lead: 1, staah: 2, receipt: 24, paidonline: 6,
+  inbox: 2, lead: 1, followup: 2, staah: 2, receipt: 24, paidonline: 6,
   arrival: 4, departure: 4, overstay: 1, task: 24, unpaid: 24, refund: 48, gstslab: 24, airpay: 24,
   approval: 4, payout: 7 * 24, bank: 7 * 24,
   lock: 72, file: 72,
@@ -56,6 +56,9 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
     out.push(item("inbox", `inbox:${r.id}`, `Bank alert not posted · ${r.subject ?? "bank email"}`, r.auto_note ?? null, "revenue", r.received_at, "#inbox", now));
   for (const r of await all<any>(db, "SELECT l.id, l.created_at, l.check_in, l.source, g.name FROM leads l LEFT JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND l.status = 'new' ORDER BY l.created_at", p.id))
     out.push(item("lead", `lead:${r.id}`, `${r.name ?? "Lead"} · ${r.source} enquiry unanswered`, r.check_in ? `wants ${r.check_in}` : null, "sales", r.created_at, "#leads", now));
+  // Sales: follow-ups whose time has come (the call-back promised to the guest).
+  for (const r of await all<any>(db, "SELECT l.id, l.follow_up_at, l.follow_up_note, l.source, g.name FROM leads l LEFT JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND l.status NOT IN ('won','lost') AND l.follow_up_at IS NOT NULL AND l.follow_up_at <= ? ORDER BY l.follow_up_at", p.id, now))
+    out.push(item("followup", `followup:${r.id}:${r.follow_up_at}`, `Follow up ${r.name ?? "lead"} · ${r.source}`, r.follow_up_note ?? null, "sales", r.follow_up_at, "#leads", now));
   // Sales: STAAH changes owed for bookings made, cancelled or moved by hand in AVOS, so no channel sells those nights.
   for (const r of await all<any>(db, "SELECT id, action, check_in, check_out, rooms, guest_name, created_at FROM staah_closeouts WHERE property_id = ? AND status = 'open' ORDER BY created_at", p.id))
     out.push(item("staah", `staah:${r.id}`, `${r.action === "close" ? "Close out" : "Reopen"} in STAAH · ${r.rooms} · ${r.check_in} → ${r.check_out}${r.guest_name ? ` · ${r.guest_name}` : ""}`, r.action === "close" ? "booked in AVOS by hand: reduce availability in STAAH so no channel sells these nights, then tick Done in STAAH on Reservations" : "cancelled or moved in AVOS: open these nights again in STAAH, then tick Done in STAAH on Reservations", "sales", r.created_at, "#resv", now));
