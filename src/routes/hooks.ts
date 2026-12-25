@@ -44,7 +44,9 @@ r.post("/leads/website", async (c) => {
   const ct = c.req.header("content-type") ?? "";
   const x: any = ct.includes("json") ? await c.req.json() : Object.fromEntries((await c.req.formData()).entries());
   if (!x.name) throw new HttpError(400, "name required");
-  const res = await createLeadFromHook(c.env, propertyId, { campaign: x.campaign ?? x.utm_campaign ?? null, utm_source: x.utm_source ?? null, utm_medium: x.utm_medium ?? null, ad_name: x.utm_content ?? x.ad ?? null, source: "website", name: String(x.name), phone: x.phone, email: x.email, check_in: x.check_in, check_out: x.check_out, rooms: x.rooms ? Number(x.rooms) : null, adults: x.adults ? Number(x.adults) : null, notes: x.message ?? x.notes ?? null });
+  // A visitor who came from a Google ad (gclid, or utm_source=google) is a Google lead, not a plain website one.
+  const fromGoogle = !!x.gclid || /google/i.test(String(x.utm_source ?? ""));
+  const res = await createLeadFromHook(c.env, propertyId, { campaign: x.campaign ?? x.utm_campaign ?? null, utm_source: x.utm_source ?? null, utm_medium: x.utm_medium ?? null, ad_name: x.utm_content ?? x.ad ?? null, source: fromGoogle ? "google" : "website", name: String(x.name), phone: x.phone, email: x.email, check_in: x.check_in, check_out: x.check_out, rooms: x.rooms ? Number(x.rooms) : null, adults: x.adults ? Number(x.adults) : null, notes: x.message ?? x.notes ?? null });
   return c.json(res, res.duplicate ? 200 : 201);
 });
 
@@ -55,7 +57,7 @@ r.post("/leads/website", async (c) => {
  * verbatim in hook_deliveries for tuning. Dedupe: the CRM's lead id, then an open lead on the same phone
  * within 30 days (that one is updated with the latest note instead of duplicated).
  */
-const CRM_SOURCES: Record<string, string> = { instagram: "instagram", ig: "instagram", insta: "instagram", facebook: "facebook", fb: "facebook", meta: "facebook", whatsapp: "whatsapp", wa: "whatsapp", website: "website", web: "website", site: "website", "google ads": "website", google: "website", phone: "phone", call: "phone", ivr: "phone", walkin: "walkin", "walk-in": "walkin", referral: "other", justdial: "other", indiamart: "other" };
+const CRM_SOURCES: Record<string, string> = { instagram: "instagram", ig: "instagram", insta: "instagram", facebook: "facebook", fb: "facebook", meta: "facebook", whatsapp: "whatsapp", wa: "whatsapp", website: "website", web: "website", site: "website", "google ads": "google", google: "google", gbp: "google", "business profile": "google", "google business profile": "google", phone: "phone", call: "phone", ivr: "phone", walkin: "walkin", "walk-in": "walkin", referral: "other", justdial: "other", indiamart: "other" };
 
 /** Flattens nested objects one level and lower-cases keys so "customer.mobile" or "Lead Name" can be looked up by a list of candidates. */
 function flat(x: any, prefix = "", out: Record<string, unknown> = {}): Record<string, unknown> {
@@ -126,6 +128,46 @@ async function crmHook(c: any, hook: string) {
   return c.json({ ...res, delivery: did }, res.duplicate ? 200 : 201);
 }
 r.post("/leads/crm", (c) => crmHook(c, "crm"));
+
+/**
+ * Google Ads lead form webhook. Google posts { lead_id, user_column_data: [{ column_id, column_name, string_value }],
+ * campaign_id, form_id, google_key, is_test, gcl_id }. The "Key" set in the Google Ads form is checked against
+ * HOOK_SECRET (Google cannot add a query string of its own, so ?key= is accepted too). Google's "Send test data"
+ * button is answered 200 and recorded, but makes no lead card.
+ */
+export function mapGoogleAdsLead(x: any) {
+  const cols: Record<string, string> = {};
+  for (const c of Array.isArray(x?.user_column_data) ? x.user_column_data : []) {
+    const k = String(c?.column_id ?? c?.column_name ?? "").toUpperCase().replace(/[\s-]+/g, "_");
+    const v = typeof c?.string_value === "string" ? c.string_value.trim() : "";
+    if (k && v) cols[k] = v;
+  }
+  const name = cols.FULL_NAME ?? ([cols.FIRST_NAME, cols.LAST_NAME].filter(Boolean).join(" ") || null);
+  const known = new Set(["FULL_NAME", "FIRST_NAME", "LAST_NAME", "PHONE_NUMBER", "EMAIL", "WORK_EMAIL", "WORK_PHONE"]);
+  const answers = Object.entries(cols).filter(([k]) => !known.has(k)).map(([k, v]) => `${k.toLowerCase().replace(/_/g, " ")}: ${v}`);
+  return {
+    name, phone: cols.PHONE_NUMBER ?? cols.WORK_PHONE ?? null, email: cols.EMAIL ?? cols.WORK_EMAIL ?? null,
+    external_ref: x?.lead_id ? `gads:${x.lead_id}` : null, campaign: x?.campaign_id ? `Google Ads campaign ${x.campaign_id}` : null,
+    notes: ["Google Ads lead form", ...answers].join(" · "), is_test: x?.is_test === true || x?.is_test === "true",
+  };
+}
+r.post("/leads/google", async (c) => {
+  let x: any;
+  try { x = await c.req.json(); } catch { throw new HttpError(400, "body must be JSON"); }
+  const secret = c.env.HOOK_SECRET;
+  if (!secret || (c.req.query("key") !== secret && x?.google_key !== secret)) throw new HttpError(401, "bad hook key");
+  const propertyId = c.env.INBOX_PROPERTY_ID;
+  if (!propertyId) throw new HttpError(500, "INBOX_PROPERTY_ID not configured");
+  const m = mapGoogleAdsLead(x);
+  const did = id("hkd");
+  const { google_key: _k, ...kept } = x ?? {};
+  const record = (outcome: string, leadId: string | null) => c.env.DB.prepare("INSERT INTO hook_deliveries (id, property_id, hook, payload_json, lead_id, outcome, note) VALUES (?,?,?,?,?,?,?)").bind(did, propertyId, "google", JSON.stringify(kept).slice(0, 20_000), leadId, outcome, null).run();
+  if (m.is_test) { await record("test", null); return c.json({ ok: true, test: true }); }
+  if (!m.name && !m.phone && !m.email) { await record("skipped:no contact", null); return c.json({ ok: true, skipped: "no name, phone or email" }); }
+  const res = await createLeadFromHook(c.env, propertyId, { source: "google", name: m.name ?? m.phone ?? m.email ?? "Google lead", phone: m.phone, email: m.email, notes: m.notes, external_ref: m.external_ref, campaign: m.campaign, utm_source: "google", utm_medium: "lead_form" });
+  await record(res.duplicate ? "duplicate" : "created", res.id);
+  return c.json({ ok: true, ...res });
+});
 r.post("/leads/neodove", (c) => crmHook(c, "neodove"));
 /** The last deliveries, for tuning the mapping: owner only, through the API key gate plus the owner's own session is not available here, so this stays key-gated and returns no guest data beyond what the CRM sent. */
 r.get("/leads/crm/recent", async (c) => {

@@ -10,7 +10,7 @@ import { notifyRole } from "../services/notify";
 const r = newRouter();
 r.use("*", requireCap("leads"));
 
-const SOURCES = ["instagram", "facebook", "website", "whatsapp", "phone", "walkin", "other"] as const;
+const SOURCES = ["instagram", "facebook", "google", "website", "whatsapp", "phone", "walkin", "other"] as const;
 const LOST = ["dates", "price", "no_reply", "expired", "other"] as const;
 
 r.get("/", async (c) => {

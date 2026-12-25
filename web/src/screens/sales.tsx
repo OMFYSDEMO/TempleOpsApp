@@ -3,7 +3,7 @@ import { get, post, patch, del } from "../api";
 import { Card, Row, Btn, Chips, Field, Status, Empty, Loading, inr, fmtDate, ago, useLoad, run, toast, todayIso, askText, askConfirm, ScrollX, Drawer, fmtRange, fmtDateTime, actionLabel, BankPick, defaultBankId } from "../ui";
 import type { Me, Ref } from "../app";
 
-const SOURCES = [["instagram", "Instagram"], ["facebook", "Facebook"], ["website", "Website"], ["whatsapp", "WhatsApp"], ["phone", "Phone"], ["walkin", "Walk-in"], ["other", "Other"]] as const;
+const SOURCES = [["instagram", "Instagram"], ["facebook", "Facebook"], ["google", "Google"], ["website", "Website"], ["whatsapp", "WhatsApp"], ["phone", "Phone"], ["walkin", "Walk-in"], ["other", "Other"]] as const;
 const LOST = [["dates", "Dates"], ["price", "Price"], ["no_reply", "No reply"], ["expired", "Expired"], ["other", "Other"]] as const;
 
 export function Leads({ me, refs }: { me: Me; refs: Ref }) {
