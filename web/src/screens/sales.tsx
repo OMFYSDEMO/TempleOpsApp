@@ -8,7 +8,8 @@ const LOST = [["dates", "Dates"], ["price", "Price"], ["no_reply", "No reply"], 
 
 export function Leads({ me, refs }: { me: Me; refs: Ref }) {
   const [filter, setFilter] = useState<string | null>(null);
-  const q = useLoad(() => get(`/leads${filter ? `?status=${filter}` : ""}`), [filter]);
+  const [search, setSearch] = useState(""); const [term, setTerm] = useState("");
+  const q = useLoad(() => get(term ? `/leads?q=${encodeURIComponent(term)}` : `/leads${filter ? `?status=${filter}` : ""}`), [filter, term]);
   const funnel = useLoad(() => get("/leads/funnel"), []);
   const [newLead, setNewLead] = useState<any>({ source: "whatsapp", name: "", phone: "", check_in: "", check_out: "", rooms_wanted: 1, adults: 2 });
   const [showNew, setShowNew] = useState(false);
@@ -19,13 +20,19 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
   return <>
     <h1>Leads <small>every enquiry from first contact to booking; a lost lead needs a reason</small></h1>
     <div className="actions" style={{ marginBottom: "10px" }}><Chips value={filter} options={[{ value: "", label: "Open" }, { value: "followup", label: "Follow-ups" }, { value: "new", label: "New" }, { value: "quoted", label: "Quoted" }, { value: "hold", label: "Hold" }, { value: "won", label: "Won" }, { value: "lost", label: "Lost" }]} onChange={(v) => setFilter(v || null)} /><span className="spacer" /><Btn kind="primary" onClick={() => setShowNew(!showNew)}>+ Lead</Btn></div>
+    <form className="actions" style={{ marginBottom: "10px" }} onSubmit={(e: any) => { e.preventDefault(); setTerm(search.trim()); }}>
+      <input type="search" placeholder="Search name, phone, email, note or ref (MV-…)" value={search} style={{ flex: 1, minWidth: "220px" }} onInput={(e: any) => { const v = e.currentTarget.value; setSearch(v); if (!v.trim()) setTerm(""); }} />
+      <Btn kind="primary" onClick={() => setTerm(search.trim())}>Search</Btn>
+      {term && <Btn onClick={() => { setSearch(""); setTerm(""); }}>Clear</Btn>}
+    </form>
+    {term && q.data && <div className="sub" style={{ marginBottom: "8px" }}>{q.data.leads.length} lead(s) matching "{term}", open and closed{q.data.leads.length === 100 ? " (first 100)" : ""}</div>}
     {showNew && <Card title="New lead · 3 taps + a name"><Chips value={newLead.source} options={SOURCES.map(([v, l]) => ({ value: v, label: l }))} onChange={(v) => setNewLead({ ...newLead, source: v })} />
       <div className="grid two"><Field label="Name"><input value={newLead.name} onChange={(e: any) => setNewLead({ ...newLead, name: e.currentTarget.value })} /></Field><Field label="Phone"><input inputMode="tel" value={newLead.phone} onChange={(e: any) => setNewLead({ ...newLead, phone: e.currentTarget.value })} /></Field>
       <Field label="Check-in"><input type="date" value={newLead.check_in} onChange={(e: any) => setNewLead({ ...newLead, check_in: e.currentTarget.value })} /></Field><Field label="Check-out"><input type="date" value={newLead.check_out} onChange={(e: any) => setNewLead({ ...newLead, check_out: e.currentTarget.value })} /></Field>
       <Field label="Rooms"><input type="number" min="1" value={newLead.rooms_wanted} onChange={(e: any) => setNewLead({ ...newLead, rooms_wanted: Number(e.currentTarget.value) })} /></Field><Field label="Adults"><input type="number" min="1" value={newLead.adults} onChange={(e: any) => setNewLead({ ...newLead, adults: Number(e.currentTarget.value) })} /></Field>
       <Field label="Campaign (optional)" hint="the ad or promotion the guest mentioned; same name as on the marketing bill"><input value={newLead.campaign ?? ""} onChange={(e: any) => setNewLead({ ...newLead, campaign: e.currentTarget.value })} /></Field></div>
       <div className="actions end"><Btn onClick={() => setShowNew(false)}>Cancel</Btn><Btn kind="primary" onClick={create}>Save lead</Btn></div></Card>}
-    {!q.data ? <Loading error={q.error} /> : q.data.leads.length === 0 ? <Empty>No leads{filter ? ` in ${filter}` : " open"}.</Empty> : q.data.leads.map((l: any) => {
+    {!q.data ? <Loading error={q.error} /> : q.data.leads.length === 0 ? <Empty>{term ? `No lead matches "${term}".` : `No leads${filter ? ` in ${filter}` : " open"}.`}</Empty> : q.data.leads.map((l: any) => {
       const quote = l.quote_json ? JSON.parse(l.quote_json) : null;
       const fuDue = l.follow_up_at && !["won", "lost"].includes(l.status) && Date.parse(l.follow_up_at) <= Date.now();
       const overdue = (l.status === "new" && Date.now() - new Date(l.created_at.replace(" ", "T") + "Z").getTime() > 15 * 60000) || (fuDue && Date.now() - Date.parse(l.follow_up_at) > 2 * 3_600_000);

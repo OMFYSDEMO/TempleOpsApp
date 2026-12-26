@@ -16,6 +16,21 @@ const LOST = ["dates", "price", "no_reply", "expired", "other"] as const;
 r.get("/", async (c) => {
   const p = c.get("property");
   const status = c.req.query("status");
+  const term = (c.req.query("q") ?? "").trim();
+  if (term) {
+    // Search every lead, open or closed: name, phone (any format), email, notes, campaign or the website reference.
+    const digits = term.replace(/\D/g, "");
+    const like = `%${term.toLowerCase()}%`;
+    const rows = await all(c.env.DB,
+      `SELECT l.*, g.name AS guest_name, g.phone AS guest_phone, u.name AS assigned_name,
+              (SELECT COUNT(*) FROM bookings b WHERE b.guest_id = l.guest_id AND b.status IN ('checked_out')) AS past_stays
+       FROM leads l LEFT JOIN guests g ON g.id = l.guest_id LEFT JOIN users u ON u.id = l.assigned_to
+       WHERE l.property_id = ? AND (lower(g.name) LIKE ? OR lower(COALESCE(g.email,'')) LIKE ? OR lower(COALESCE(l.notes,'')) LIKE ?
+             OR lower(COALESCE(l.campaign,'')) LIKE ? OR lower(COALESCE(l.external_ref,'')) LIKE ? OR (? <> '' AND COALESCE(g.phone,'') LIKE ?))
+       ORDER BY CASE WHEN l.status IN ('won','lost') THEN 1 ELSE 0 END, l.created_at DESC LIMIT 100`,
+      p.id, like, like, like, like, like, digits.length >= 4 ? digits : "", `%${digits.slice(-10)}%`);
+    return c.json({ leads: rows, now: nowIso() });
+  }
   if (status === "followup") {
     // Follow-ups: every open lead with a call-back scheduled, the most urgent first.
     const rows = await all(c.env.DB,

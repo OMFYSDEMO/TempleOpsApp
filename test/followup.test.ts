@@ -50,3 +50,15 @@ describe("Lead follow-ups", () => {
     expect((await api("prachi", "POST", `/api/leads/${id}/follow-up`, { at: new Date(Date.now() + 3_600_000).toISOString() })).status).toBe(409);
   });
 });
+
+describe("Lead search", () => {
+  it("finds open and closed leads by name, any phone format, note or reference", async () => {
+    const a = (await ok("prachi", "POST", "/api/leads", { name: "Searchable Meera", phone: "9847012345", source: "instagram", notes: "honeymoon, wants sea view" })).id;
+    await ok("prachi", "POST", `/api/leads/${a}/lost`, { reason: "price" });
+    for (const term of ["meera", "+91 98470 12345", "12345", "honeymoon"]) {
+      const r = await ok("prachi", "GET", `/api/leads?q=${encodeURIComponent(term)}`);
+      expect(r.leads.map((l: any) => l.id)).toContain(a);
+    }
+    expect((await ok("prachi", "GET", "/api/leads?q=zzzz-nothing")).leads).toHaveLength(0);
+  });
+});
