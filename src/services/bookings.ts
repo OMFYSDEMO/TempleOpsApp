@@ -29,6 +29,9 @@ export interface CreateBookingInput {
   notes?: string | null;
   /** OTA bookings arrive already paid/contracted: they bypass the tariff approval but are still audited. */
   isOta?: boolean;
+  /** Booked and paid in full by the guest on the property's own website booking engine, at the price shown there:
+   *  nothing for the revenue desk to approve. */
+  websitePaid?: boolean;
   /** No charge (influencer collaboration, owner's guest): every room at ₹0, the reason recorded. Direct stays only. */
   complimentary?: boolean;
   compReason?: string | null;
@@ -157,7 +160,8 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
 
   const isOta = input.isOta ?? channel.collection_type !== "direct";
   const decision = decideApproval({ autoApproveOnTariff: property.auto_approve_on_tariff === 1, autoApproveMaxRooms: property.auto_approve_max_rooms }, lines, { isOta });
-  const auto = decision.mode === "auto_on_tariff";
+  const websitePaid = !!input.websitePaid && !comp;
+  const auto = decision.mode === "auto_on_tariff" || websitePaid;
 
   const b = new Batch(db, actor);
   const guestId = await findOrCreateGuest(b, property.id, input.guest);
@@ -186,10 +190,10 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
   const summary = `${input.guest.name} · ${channel.name} · ${input.checkIn}→${input.checkOut} · ${input.rooms.length} room(s)${comp ? ` · complimentary: ${compReason}` : ""}`;
   b.add("INSERT INTO approvals (id, property_id, kind, ref_id, summary, amount_paise, status, requested_by, decided_by, decided_at, note) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
     apId, property.id, "booking", bid, summary, roomTotal + gst, auto ? "auto" : "pending", actor?.id ?? null, auto ? (actor?.id ?? null) : null, auto ? now : null,
-    auto ? (isOta ? "ota_parsed" : "on tariff") : decision.reasons.join(","));
+    auto ? (isOta ? "ota_parsed" : decision.mode === "auto_on_tariff" ? "on tariff" : "website booking, paid online") : decision.reasons.join(","));
   if (!auto) await notifyRole(b, property.id, "revenue", "approval_pending", `Booking awaiting approval: ${summary} (${decision.reasons.join(", ")})`, { kind: "booking", id: bid });
   if (input.leadId) {
-    b.add("UPDATE leads SET status = 'won', booking_id = ?, hold_expires_at = NULL, updated_at = ? WHERE id = ? AND property_id = ?", bid, now, input.leadId, property.id);
+    b.add("UPDATE leads SET status = 'won', booking_id = ?, hold_expires_at = NULL, follow_up_at = NULL, updated_at = ? WHERE id = ? AND property_id = ?", bid, now, input.leadId, property.id);
     b.audit("lead.won", "lead", input.leadId, null, { booking_id: bid });
   }
   b.audit("booking.create", "booking", bid, null, { status, channel: channel.code, check_in: input.checkIn, check_out: input.checkOut, gross_paise: roomTotal + gst, rate_vs_tariff: worst, approval: decision });
@@ -213,6 +217,23 @@ export async function loadBooking(db: D1Database, propertyId: string, bookingId:
   const b = await one<BookingRow>(db, "SELECT * FROM bookings WHERE id = ? AND property_id = ?", bookingId, propertyId);
   if (!b) throw new HttpError(404, "booking not found");
   return b;
+}
+
+/**
+ * One reservation booked as linked bookings: a website reservation whose rooms come and go on different dates is
+ * booked as one booking per room ("<ref>", "<ref>-2" …), all from the same email for the same guest. Returns the live
+ * parts in order (the first part first) with what each owes, or [] when the booking stands alone.
+ */
+export async function linkedParts(db: D1Database, propertyId: string, bookingId: string) {
+  const parts = await all<{ id: string; external_ref: string | null; check_in: string; check_out: string; status: string; gross_paise: number; paid_paise: number; room_names: string | null }>(db,
+    `SELECT b.id, b.external_ref, b.check_in, b.check_out, b.status, b.gross_paise,
+            (SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount_paise ELSE amount_paise END),0) FROM payments WHERE booking_id = b.id AND status != 'void') AS paid_paise,
+            (SELECT GROUP_CONCAT(l.name, ', ') FROM booking_rooms br JOIN locations l ON l.id = br.room_id WHERE br.booking_id = b.id) AS room_names
+       FROM bookings b JOIN bookings me ON me.id = ? AND me.property_id = b.property_id
+      WHERE b.property_id = ? AND me.inbox_item_id IS NOT NULL AND b.inbox_item_id = me.inbox_item_id AND b.guest_id = me.guest_id
+        AND (b.status NOT IN ('cancelled','no_show') OR b.id = me.id)
+      ORDER BY length(COALESCE(b.external_ref,'')), b.external_ref, b.check_in, b.id`, bookingId, propertyId);
+  return parts.length > 1 ? parts.map((x) => ({ ...x, balance_paise: x.gross_paise - x.paid_paise })) : [];
 }
 
 export async function paidOnBooking(db: D1Database, bookingId: string): Promise<number> {

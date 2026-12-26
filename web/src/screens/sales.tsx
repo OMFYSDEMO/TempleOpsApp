@@ -3,12 +3,13 @@ import { get, post, patch, del } from "../api";
 import { Card, Row, Btn, Chips, Field, Status, Empty, Loading, inr, fmtDate, ago, useLoad, run, toast, todayIso, askText, askConfirm, ScrollX, Drawer, fmtRange, fmtDateTime, actionLabel, BankPick, defaultBankId } from "../ui";
 import type { Me, Ref } from "../app";
 
-const SOURCES = [["instagram", "Instagram"], ["facebook", "Facebook"], ["website", "Website"], ["whatsapp", "WhatsApp"], ["phone", "Phone"], ["walkin", "Walk-in"], ["other", "Other"]] as const;
+const SOURCES = [["instagram", "Instagram"], ["facebook", "Facebook"], ["google", "Google"], ["website", "Website"], ["whatsapp", "WhatsApp"], ["phone", "Phone"], ["walkin", "Walk-in"], ["other", "Other"]] as const;
 const LOST = [["dates", "Dates"], ["price", "Price"], ["no_reply", "No reply"], ["expired", "Expired"], ["other", "Other"]] as const;
 
 export function Leads({ me, refs }: { me: Me; refs: Ref }) {
   const [filter, setFilter] = useState<string | null>(null);
-  const q = useLoad(() => get(`/leads${filter ? `?status=${filter}` : ""}`), [filter]);
+  const [search, setSearch] = useState(""); const [term, setTerm] = useState("");
+  const q = useLoad(() => get(term ? `/leads?q=${encodeURIComponent(term)}` : `/leads${filter ? `?status=${filter}` : ""}`), [filter, term]);
   const funnel = useLoad(() => get("/leads/funnel"), []);
   const [newLead, setNewLead] = useState<any>({ source: "whatsapp", name: "", phone: "", check_in: "", check_out: "", rooms_wanted: 1, adults: 2 });
   const [showNew, setShowNew] = useState(false);
@@ -18,19 +19,28 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
   const act = (id: string, verb: string, body?: unknown, msg?: string) => run(async () => { const r = await post(`/leads/${id}/${verb}`, body); await q.reload(); return r; }, msg);
   return <>
     <h1>Leads <small>every enquiry from first contact to booking; a lost lead needs a reason</small></h1>
-    <div className="actions" style={{ marginBottom: "10px" }}><Chips value={filter} options={[{ value: "", label: "Open" }, { value: "new", label: "New" }, { value: "quoted", label: "Quoted" }, { value: "hold", label: "Hold" }, { value: "won", label: "Won" }, { value: "lost", label: "Lost" }]} onChange={(v) => setFilter(v || null)} /><span className="spacer" /><Btn kind="primary" onClick={() => setShowNew(!showNew)}>+ Lead</Btn></div>
+    <div className="actions" style={{ marginBottom: "10px" }}><Chips value={filter} options={[{ value: "", label: "Open" }, { value: "followup", label: "Follow-ups" }, { value: "new", label: "New" }, { value: "quoted", label: "Quoted" }, { value: "hold", label: "Hold" }, { value: "won", label: "Won" }, { value: "lost", label: "Lost" }]} onChange={(v) => setFilter(v || null)} /><span className="spacer" /><Btn kind="primary" onClick={() => setShowNew(!showNew)}>+ Lead</Btn></div>
+    <form className="actions" style={{ marginBottom: "10px" }} onSubmit={(e: any) => { e.preventDefault(); setTerm(search.trim()); }}>
+      <input type="search" placeholder="Search name, phone, email, note or ref (MV-…)" value={search} style={{ flex: 1, minWidth: "220px" }} onInput={(e: any) => { const v = e.currentTarget.value; setSearch(v); if (!v.trim()) setTerm(""); }} />
+      <Btn kind="primary" onClick={() => setTerm(search.trim())}>Search</Btn>
+      {term && <Btn onClick={() => { setSearch(""); setTerm(""); }}>Clear</Btn>}
+    </form>
+    {term && q.data && <div className="sub" style={{ marginBottom: "8px" }}>{q.data.leads.length} lead(s) matching "{term}", open and closed{q.data.leads.length === 100 ? " (first 100)" : ""}</div>}
     {showNew && <Card title="New lead · 3 taps + a name"><Chips value={newLead.source} options={SOURCES.map(([v, l]) => ({ value: v, label: l }))} onChange={(v) => setNewLead({ ...newLead, source: v })} />
       <div className="grid two"><Field label="Name"><input value={newLead.name} onChange={(e: any) => setNewLead({ ...newLead, name: e.currentTarget.value })} /></Field><Field label="Phone"><input inputMode="tel" value={newLead.phone} onChange={(e: any) => setNewLead({ ...newLead, phone: e.currentTarget.value })} /></Field>
       <Field label="Check-in"><input type="date" value={newLead.check_in} onChange={(e: any) => setNewLead({ ...newLead, check_in: e.currentTarget.value })} /></Field><Field label="Check-out"><input type="date" value={newLead.check_out} onChange={(e: any) => setNewLead({ ...newLead, check_out: e.currentTarget.value })} /></Field>
       <Field label="Rooms"><input type="number" min="1" value={newLead.rooms_wanted} onChange={(e: any) => setNewLead({ ...newLead, rooms_wanted: Number(e.currentTarget.value) })} /></Field><Field label="Adults"><input type="number" min="1" value={newLead.adults} onChange={(e: any) => setNewLead({ ...newLead, adults: Number(e.currentTarget.value) })} /></Field>
       <Field label="Campaign (optional)" hint="the ad or promotion the guest mentioned; same name as on the marketing bill"><input value={newLead.campaign ?? ""} onChange={(e: any) => setNewLead({ ...newLead, campaign: e.currentTarget.value })} /></Field></div>
       <div className="actions end"><Btn onClick={() => setShowNew(false)}>Cancel</Btn><Btn kind="primary" onClick={create}>Save lead</Btn></div></Card>}
-    {!q.data ? <Loading error={q.error} /> : q.data.leads.length === 0 ? <Empty>No leads{filter ? ` in ${filter}` : " open"}.</Empty> : q.data.leads.map((l: any) => {
+    {!q.data ? <Loading error={q.error} /> : q.data.leads.length === 0 ? <Empty>{term ? `No lead matches "${term}".` : `No leads${filter ? ` in ${filter}` : " open"}.`}</Empty> : q.data.leads.map((l: any) => {
       const quote = l.quote_json ? JSON.parse(l.quote_json) : null;
-      const overdue = l.status === "new" && Date.now() - new Date(l.created_at.replace(" ", "T") + "Z").getTime() > 15 * 60000;
+      const fuDue = l.follow_up_at && !["won", "lost"].includes(l.status) && Date.parse(l.follow_up_at) <= Date.now();
+      const overdue = (l.status === "new" && Date.now() - new Date(l.created_at.replace(" ", "T") + "Z").getTime() > 15 * 60000) || (fuDue && Date.now() - Date.parse(l.follow_up_at) > 2 * 3_600_000);
       const sel = quoteRooms[l.id] ?? [];
-      return <Card key={l.id} tone={overdue ? "bad" : undefined} title={<>{l.source} · {l.guest_name} <Status s={l.status} />{l.campaign && <span className="roomchips"> <i>{l.campaign}</i></span>}</>} sub={<>age {ago(l.created_at)} · {l.assigned_name ?? "unassigned"}{overdue ? " · overdue" : ""} · {l.past_stays ? `${l.past_stays} past stay(s)` : "new guest (no stays yet)"}</>}>
+      return <Card key={l.id} tone={overdue ? "bad" : fuDue ? "amb" : undefined} title={<>{l.source} · {l.guest_name} <Status s={l.status} />{l.campaign && <span className="roomchips"> <i>{l.campaign}</i></span>}</>} sub={<>age {ago(l.created_at)} · {l.assigned_name ?? "unassigned"}{overdue ? " · overdue" : ""} · {l.past_stays ? `${l.past_stays} past stay(s)` : "new guest (no stays yet)"}</>}>
         <div className="muted">{l.check_in ? `${fmtDate(l.check_in)} → ${fmtDate(l.check_out)}` : "dates not set"} · {l.rooms_wanted} room(s) · {l.adults} adults{l.guest_phone ? ` · +${l.guest_phone}` : ""}</div>
+        {l.notes && <div className="muted" style={{ whiteSpace: "pre-wrap", marginTop: "4px" }}>{l.notes}</div>}
+        {!["won", "lost"].includes(l.status) && <FollowUp l={l} due={!!fuDue} onDone={q.reload} />}
         {quote && <div style={{ marginTop: "8px" }}>{quote.lines.map((x: any) => <Row key={x.room_id} label={`${x.room_name} × ${x.nights} night(s) @ ${inr(x.nightly_rate_paise)}`} value={inr(x.room_total_paise)} />)}{quote.gst_paise > 0 && <Row label="GST" value={inr(quote.gst_paise)} />}<Row strong label={<>Total{quote.on_tariff ? " · on tariff" : " · OFF tariff"}{l.quote_expires_at ? ` · valid till ${new Date(l.quote_expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</>} value={inr(quote.total_paise)} />{quote.availability_conflicts?.length > 0 && <div className="muted" style={{ color: "var(--bad)" }}>⚠ {quote.availability_conflicts.length} room-night(s) already taken</div>}</div>}
         {l.status === "hold" && <div className="muted">Hold expires {new Date(l.hold_expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} · rooms blocked in inventory</div>}
         {l.status === "lost" && <div className="muted">Lost · reason: {l.lost_reason}</div>}
@@ -46,6 +56,48 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
     })}
     <Card title="Funnel · measured from the books" sub="conversion and revenue per source, not call counts">{!funnel.data ? <Loading /> : funnel.data.funnel.length === 0 ? <Empty>No leads yet.</Empty> : <ScrollX><table className="t"><thead><tr><th>Source</th><th className="num">Leads</th><th className="num">Open</th><th className="num">Won</th><th className="num">Lost</th><th className="num">Revenue</th></tr></thead><tbody>{funnel.data.funnel.map((f: any) => <tr key={f.source}><td>{f.source}</td><td className="num">{f.leads}</td><td className="num">{f.open}</td><td className="num">{f.won}</td><td className="num">{f.lost}</td><td className="num">{inr(f.revenue_paise)}</td></tr>)}</tbody></table></ScrollX>}</Card>
   </>;
+}
+
+const fmtWhen = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+/** India local "YYYY-MM-DDTHH:MM" for a datetime-local input, n minutes from now or at a given hour on a later day. */
+function istLocal(opts: { minutes?: number; days?: number; hour?: number }): string {
+  const ist = new Date(Date.now() + 330 * 60000 + (opts.minutes ?? 0) * 60000);
+  if (opts.days !== undefined) { ist.setUTCDate(ist.getUTCDate() + opts.days); ist.setUTCHours(opts.hour ?? 10, 0, 0, 0); }
+  return ist.toISOString().slice(0, 16);
+}
+const QUICK = [{ label: "In 2 h", v: () => istLocal({ minutes: 120 }) }, { label: "This evening 6 pm", v: () => istLocal({ days: 0, hour: 18 }) }, { label: "Tomorrow 10 am", v: () => istLocal({ days: 1, hour: 10 }) }, { label: "In 3 days", v: () => istLocal({ days: 3, hour: 10 }) }, { label: "Next week", v: () => istLocal({ days: 7, hour: 10 }) }];
+
+/** Follow-up reminder on a lead: when to call or message again, what was said, and the log of every contact. */
+function FollowUp({ l, due, onDone }: { l: any; due: boolean; onDone: () => Promise<void> }) {
+  const [mode, setMode] = useState<null | "set" | "done">(null);
+  const [at, setAt] = useState(""); const [note, setNote] = useState(""); const [outcome, setOutcome] = useState("");
+  const [log, setLog] = useState<any[] | null>(null);
+  const reset = () => { setMode(null); setAt(""); setNote(""); setOutcome(""); setLog(null); };
+  const save = () => run(async () => {
+    if (mode === "set") await post(`/leads/${l.id}/follow-up`, { at, note: note || null });
+    else await post(`/leads/${l.id}/follow-up/done`, { outcome, next_at: at || null, next_note: note || null });
+    reset(); await onDone();
+  }, mode === "set" ? "Follow-up scheduled" : "Logged");
+  const quick = <div className="chips">{QUICK.map((qk) => <button type="button" key={qk.label} className="chip" onClick={() => setAt(qk.v())}>{qk.label}</button>)}</div>;
+  return <div style={{ marginTop: "8px" }}>
+    <div className="actions" style={{ alignItems: "center" }}>
+      <span className={due ? "" : "muted"} style={due ? { color: "var(--bad)", fontWeight: 600 } : undefined}>
+        {l.follow_up_at ? <>⏰ {due ? "Follow-up due" : "Next follow-up"} {fmtWhen(l.follow_up_at)}{l.follow_up_note ? ` · ${l.follow_up_note}` : ""}</> : "No follow-up scheduled"}
+      </span>
+      <span className="spacer" />
+      <Btn small onClick={() => setMode(mode === "done" ? null : "done")}>Log call / message</Btn>
+      <Btn small onClick={() => setMode(mode === "set" ? null : "set")}>{l.follow_up_at ? "Move follow-up" : "Set follow-up"}</Btn>
+      <Btn small onClick={async () => { if (log) { setLog(null); return; } const r: any = await get(`/leads/${l.id}/activity`); setLog(r.activity); }}>{log ? "Hide history" : "History"}</Btn>
+    </div>
+    {mode && <div className="grid two" style={{ marginTop: "6px" }}>
+      {mode === "done" && <Field label="What happened" hint="e.g. called, no answer · sent photos · wants Executive, will confirm"><input value={outcome} onChange={(e: any) => setOutcome(e.currentTarget.value)} /></Field>}
+      <Field label={mode === "done" ? "Next follow-up (optional)" : "Follow up at"}><input type="datetime-local" value={at} onChange={(e: any) => setAt(e.currentTarget.value)} /></Field>
+      <div style={{ gridColumn: "1 / -1" }}>{quick}</div>
+      <Field label="Reminder note" hint="what to do then, e.g. send revised quote"><input value={note} onChange={(e: any) => setNote(e.currentTarget.value)} /></Field>
+      <div className="actions end" style={{ gridColumn: "1 / -1" }}><Btn onClick={reset}>Cancel</Btn><Btn kind="primary" disabled={mode === "set" ? !at : !outcome.trim()} onClick={save}>Save</Btn></div>
+    </div>}
+    {log && <div style={{ marginTop: "6px" }}>{log.length === 0 ? <div className="muted">No calls or follow-ups logged yet.</div> : log.map((a: any, i: number) => <div className="sub" key={i}>{fmtDateTime(a.at)} · {a.user_name ?? "—"} · {a.kind === "follow_up_done" ? "✓ " : a.kind === "follow_up_set" ? "⏰ " : ""}{a.text ?? ""}{a.next_at ? ` → next ${fmtWhen(a.next_at)}` : ""}</div>)}</div>}
+  </div>;
 }
 
 export function Inbox({ me, refs }: { me: Me; refs: Ref }) {
@@ -98,7 +150,8 @@ export function Inbox({ me, refs }: { me: Me; refs: Ref }) {
           {it.kind === "new_reservation" && <Btn kind="primary" disabled={sel.length === 0 || !ratePaise} onClick={() => book(it)}>{sel.length ? `Book ${selNames}${ratePaise ? ` @ ${inr(ratePaise)}/night` : ""}` : "Pick a room to book"}</Btn>}
           {it.kind === "cancellation" && <Btn kind="primary" onClick={() => book(it)}>Cancel the booking</Btn>}
           {it.kind === "modification" && it.booking_match && <Btn kind="primary" onClick={() => { try { sessionStorage.setItem("avos.openBooking", it.booking_match.id); } catch {} location.hash = "#resv"; }}>Amend {it.booking_match.guest_name}'s booking</Btn>}
-          {it.kind !== "cancellation" && it.kind !== "payment" && !(it.kind === "modification" && it.booking_match) && <Btn kind={it.kind === "new_reservation" ? undefined : "primary"} onClick={() => { try { sessionStorage.setItem("avos.bookFromInbox", JSON.stringify({ inbox_item_id: it.id, subject: it.subject, guest_name: d.guest_name ?? "", guest_phone: d.guest_phone ?? "", guest_email: d.guest_email ?? "", check_in: d.check_in ?? "", check_out: d.check_out ?? "", adults: d.adults ?? 2, children: d.children ?? 0, channel_code: it.source === "bookingengine" || it.source === "swiftbook" ? (it.source === "swiftbook" ? "swiftbook" : "direct") : (d.channel ? String(d.channel).toLowerCase().replace(/[^a-z]+/g, "_") : "direct"), external_ref: it.external_ref ?? "", notes: `from email: ${it.subject}` })); } catch {} location.hash = "#resv"; }}>Book by hand in Reservations</Btn>}
+          {it.kind === "arrivals_summary" && (d.arrivals ?? []).filter((a: any) => String(it.auto_note ?? "").includes(`${a.ref}, `) && /NOT in AVOS/.test(String(it.auto_note ?? ""))).map((a: any) => <Btn key={a.ref} kind="primary" onClick={() => { try { sessionStorage.setItem("avos.bookFromInbox", JSON.stringify({ inbox_item_id: it.id, subject: it.subject, guest_name: a.guest_name, guest_phone: "", guest_email: "", check_in: a.check_in ?? "", check_out: a.check_out ?? "", adults: 2, children: 0, channel_code: "booking_com", external_ref: a.ref, notes: `Booking.com ${a.ref}: in Booking.com's arrivals list but not in AVOS; room and price from the Booking.com extranet` })); } catch {} location.hash = "#resv"; }}>Add {a.guest_name} ({a.ref})</Btn>)}
+          {it.kind !== "cancellation" && it.kind !== "payment" && it.kind !== "arrivals_summary" && !(it.kind === "modification" && it.booking_match) && <Btn kind={it.kind === "new_reservation" ? undefined : "primary"} onClick={() => { try { sessionStorage.setItem("avos.bookFromInbox", JSON.stringify({ inbox_item_id: it.id, subject: it.subject, guest_name: d.guest_name ?? "", guest_phone: d.guest_phone ?? "", guest_email: d.guest_email ?? "", check_in: d.check_in ?? "", check_out: d.check_out ?? "", adults: d.adults ?? 2, children: d.children ?? 0, channel_code: it.source === "bookingengine" || it.source === "swiftbook" ? (it.source === "swiftbook" ? "swiftbook" : "direct") : (d.channel ? String(d.channel).toLowerCase().replace(/[^a-z]+/g, "_") : "direct"), external_ref: it.external_ref ?? "", notes: `from email: ${it.subject}` })); } catch {} location.hash = "#resv"; }}>Book by hand in Reservations</Btn>}
         </div>}
         {it.booking_id && <div className="muted">Booking {it.booking_id}{it.booking_status ? ` · ${it.booking_status.replace("_", " ")}` : ""} · see Reservations</div>}
       </Card>;
@@ -305,7 +358,7 @@ export function Reservations({ me, refs }: { me: Me; refs: Ref }) {
     </Drawer>}
 
     {open && <Drawer wide title={detail.data?.guest?.name ?? "Booking"} sub={detail.data ? `${fmtRange(detail.data.booking.check_in, detail.data.booking.check_out)} · ${detail.data.channel.name}` : undefined} onClose={() => setOpen(null)}>
-      {!detail.data ? <Loading error={detail.error} /> : <BookingDetail me={me} refs={refs} d={detail.data} rooms={rooms} tariffFor={tariffFor} onChange={async () => { await Promise.all([q.reload(), detail.reload(), staah.reload()]); }} onClose={() => setOpen(null)} />}
+      {!detail.data ? <Loading error={detail.error} /> : <BookingDetail me={me} refs={refs} d={detail.data} rooms={rooms} tariffFor={tariffFor} onOpen={setOpen} onChange={async () => { await Promise.all([q.reload(), detail.reload(), staah.reload()]); }} onClose={() => setOpen(null)} />}
     </Drawer>}
   </>;
 }
@@ -338,6 +391,7 @@ function CancelWithRefund({ d, onClose, onDone, mode = "cancel" }: { d: any; onC
     <Chips label="Reason" value={f.reason_code} options={REASON_OPTS} onChange={(v) => setF({ ...f, reason_code: v, refund: "" })} />
     <Field label={f.reason_code === "other" ? "What happened (required)" : "Note (optional)"}><input value={f.reason_note} onChange={(e: any) => setF({ ...f, reason_note: e.currentTarget.value })} placeholder="e.g. guest's flight cancelled" /></Field>
     {!quote ? <Loading error={q.error} /> : <>
+      {quote.lines.length > 0 && <div className={`note ${quote.charges_paise > 0 ? "amb" : ""}`}>Paid by <b>{[...new Set(quote.lines.filter((l: any) => l.amount_paise > 0).map((l: any) => l.method === "airpay" ? "Airpay (gateway: QR or link)" : PAY_LABEL[l.method] ?? l.method))].join(" + ")}</b>{quote.charges_paise > 0 ? <> · <b className="num">{inr(quote.charges_paise)}</b> kept in charges · Meadows received <b className="num">{inr(quote.net_received_paise)}</b>. Tell the owner the method and the charges.</> : " · no charges"}</div>}
       {quote.lines.map((l: any, i: number) => <Row key={i} label={`${PAY_LABEL[l.method] ?? l.method} · ${fmtDate(l.received_on)}${l.reference ? ` · ${l.reference}` : ""}`} value={<>{inr(l.amount_paise)}{l.charge_paise ? <small> · charges − {inr(l.charge_paise)}</small> : null}</>} />)}
       <Row label="Guest paid" value={inr(quote.paid_paise)} />
       <Row label="Less gateway and card-machine charges" value={`− ${inr(quote.charges_paise)}`} />
@@ -358,7 +412,7 @@ function CancelWithRefund({ d, onClose, onDone, mode = "cancel" }: { d: any; onC
   </div>;
 }
 
-function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { me: Me; refs: Ref; d: any; rooms: Ref["locations"]; tariffFor: (roomId: string, night: string) => number | null; onChange: () => Promise<void>; onClose: () => void }) {
+function BookingDetail({ me, refs, d, rooms, tariffFor, onOpen, onChange, onClose }: { me: Me; refs: Ref; d: any; rooms: Ref["locations"]; tariffFor: (roomId: string, night: string) => number | null; onOpen?: (id: string) => void; onChange: () => Promise<void>; onClose: () => void }) {
   const b = d.booking; const live = ["provisional", "approved", "checked_in"].includes(b.status);
   const canDelete = b.status === "provisional" && (me.actor.role !== "sales" || b.created_by === me.actor.id) && d.paid_paise === 0;
   const roomTotal = d.rooms.reduce((s: number, r: any) => s + r.room_total_paise, 0); const gst = d.rooms.reduce((s: number, r: any) => s + r.gst_paise, 0);
@@ -382,6 +436,7 @@ function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { m
         {["provisional", "approved"].includes(b.status) && <Btn kind="danger" onClick={cancel}>Cancel booking</Btn>}
       </div>
     </div>
+    {(d.linked ?? []).length > 1 && <LinkedReservation d={d} onOpen={onOpen} />}
     {canRequestRefund && !refundOpen && <div className="note" role="status">{b.status === "no_show" ? "No-show" : "Cancelled"} with {inr(d.paid_paise)} paid and no refund asked for. <Btn small kind="primary" onClick={() => { setRefundMode("request"); setRefundOpen(true); }}>Request refund</Btn></div>}
     {refundOpen && <CancelWithRefund mode={refundMode} d={d} onClose={() => setRefundOpen(false)} onDone={async () => { setRefundOpen(false); await onChange(); }} />}
     <div className="detailgrid">
@@ -408,7 +463,7 @@ function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { m
         <Row label="Paid" value={inr(d.paid_paise)} />
         <Row strong label="Balance" value={<span style={d.balance_paise > 0 ? { color: "var(--amb)" } : undefined}>{inr(d.balance_paise)}</span>} />
         {d.payments.filter((p: any) => p.status !== "void").map((p: any) => <div className="sub" key={p.id}>{fmtDate(p.received_on)} · {PAY_LABEL[p.method] ?? p.method} · {inr(p.amount_paise)}{p.kind === "refund" ? " refund" : ""}</div>)}
-        {me.capabilities.includes("payments") && d.channel.collection_type !== "channel_collect" && !["cancelled", "no_show"].includes(b.status) && d.balance_paise > 0 && <RecordPayment key={`${b.id}:${d.paid_paise}`} me={me} refs={refs} d={d} onDone={onChange} />}
+        {me.capabilities.includes("payments") && d.channel.collection_type !== "channel_collect" && !["cancelled", "no_show"].includes(b.status) && (d.balance_paise > 0 || reservationDue(d) > 0) && <RecordPayment key={`${b.id}:${d.paid_paise}`} me={me} refs={refs} d={d} onDone={onChange} />}
       </aside>
     </div>
     <details><summary>Change history ({d.audit.length})</summary>{d.audit.map((a: any) => <div className="muted" key={a.id}>{fmtDateTime(a.at)} · {a.actor_email} · {actionLabel(a.action)}{a.action === "booking.amend" && a.after_json ? ` · ${JSON.parse(a.after_json).remark ?? ""}` : ""}</div>)}</details>
@@ -418,19 +473,38 @@ function BookingDetail({ me, refs, d, rooms, tariffFor, onChange, onClose }: { m
 
 const PAY_LABEL: Record<string, string> = { upi: "UPI", bank: "Bank transfer", card: "Card", airpay: "Airpay", cash: "Cash", ota: "OTA" };
 
+const live = (x: any) => !["cancelled", "no_show"].includes(x.status);
+const reservationDue = (d: any) => (d.linked ?? []).filter(live).reduce((s: number, x: any) => s + x.balance_paise, 0);
+
+/** A reservation whose rooms come and go on different dates is booked as one booking per room: show them as the one reservation. */
+function LinkedReservation({ d, onOpen }: { d: any; onOpen?: (id: string) => void }) {
+  const parts: any[] = d.linked; const on = parts.filter(live);
+  const total = on.reduce((s, x) => s + x.gross_paise, 0); const paid = on.reduce((s, x) => s + x.paid_paise, 0);
+  return <div className="note" role="note" style={{ marginBottom: "12px" }}>
+    <div><b>One reservation, {parts.length} rooms on different dates</b> · booked as {parts.length} linked bookings, one per room · total {inr(total)} · paid {inr(paid)} · <b>balance {inr(total - paid)}</b></div>
+    <div className="sub" style={{ margin: "4px 0 6px" }}>Record a payment once, for the full amount received: AVOS fills this room's balance, then the next rooms.</div>
+    <ScrollX><table className="t"><thead><tr><th>Room</th><th>Stay</th><th>Ref</th><th className="num">Price</th><th className="num">Paid</th><th className="num">Balance</th></tr></thead><tbody>
+      {parts.map((x) => <tr key={x.id} style={x.id === d.booking.id ? { fontWeight: 600 } : undefined}>
+        <td>{x.id === d.booking.id || !onOpen ? x.room_names : <button type="button" className="linkbtn" onClick={() => onOpen(x.id)}>{x.room_names}</button>}{x.id === d.booking.id ? " · this one" : ""}{!live(x) ? ` · ${x.status.replace("_", " ")}` : ""}</td>
+        <td className="nowrap">{fmtRange(x.check_in, x.check_out)}</td><td>{x.external_ref ?? ""}</td>
+        <td className="num">{inr(x.gross_paise)}</td><td className="num">{inr(x.paid_paise)}</td><td className="num">{inr(x.balance_paise)}</td></tr>)}
+    </tbody></table></ScrollX>
+  </div>;
+}
+
 /** Record what the guest has paid towards this booking: an advance or the balance, by UPI, bank transfer, card or Airpay link. */
 function RecordPayment({ me, refs, d, onDone }: { me: Me; refs: Ref; d: any; onDone: () => Promise<void> }) {
   const [openP, setOpenP] = useState(false);
   const methods = Object.entries(PAY_LABEL).filter(([v]) => v !== "ota" && (v !== "cash" || me.actor.role !== "sales"));
-  const [f, setF] = useState({ amount: String(d.balance_paise / 100), method: "upi", account_id: defaultBankId(refs.accounts), received_on: todayIso(), reference: "" });
+  const [f, setF] = useState({ amount: String((d.balance_paise > 0 ? d.balance_paise : reservationDue(d)) / 100), method: "upi", account_id: defaultBankId(refs.accounts), received_on: todayIso(), reference: "" });
   const amount = Math.round(Number(f.amount) * 100);
   const save = () => run(async () => {
     const r = await post("/payments", { booking_id: d.booking.id, method: f.method, amount_paise: amount, received_on: f.received_on, reference: f.reference.trim() || null, account_id: ["upi", "bank"].includes(f.method) ? f.account_id || undefined : undefined });
-    toast(`Recorded ${inr(amount)} · balance ${inr(r.balance_paise ?? 0)}`); setOpenP(false); await onDone();
+    toast(r.split ? `Recorded ${inr(amount)} across ${r.split.length} rooms · reservation balance ${inr(r.balance_paise ?? 0)}` : `Recorded ${inr(amount)} · balance ${inr(r.balance_paise ?? 0)}`); setOpenP(false); await onDone();
   });
   if (!openP) return <div className="actions end" style={{ marginTop: "10px" }}><Btn kind="gold" onClick={() => setOpenP(true)}>Record payment</Btn></div>;
   return <div className="payform" style={{ marginTop: "10px" }}>
-    <Field label="Amount received (₹)" hint={`balance ${inr(d.balance_paise)}: an advance or part-payment is fine`}><input inputMode="decimal" value={f.amount} onChange={(e: any) => setF({ ...f, amount: e.currentTarget.value })} /></Field>
+    <Field label="Amount received (₹)" hint={(d.linked ?? []).length > 1 ? `this room owes ${inr(d.balance_paise)}, the whole reservation ${inr(reservationDue(d))} · record the transfer once, for its full amount: anything above this room's balance goes to the next rooms` : `balance ${inr(d.balance_paise)}: an advance or part-payment is fine`}><input inputMode="decimal" value={f.amount} onChange={(e: any) => setF({ ...f, amount: e.currentTarget.value })} /></Field>
     <Chips label="Paid by" value={f.method} options={methods.map(([value, label]) => ({ value, label }))} onChange={(v) => setF({ ...f, method: v })} />
     {["upi", "bank"].includes(f.method) && <BankPick accounts={refs.accounts} value={f.account_id} onChange={(v) => setF({ ...f, account_id: v })} label="Received into" />}
     <Field label="Date received"><input type="date" value={f.received_on} max={todayIso()} onChange={(e: any) => setF({ ...f, received_on: e.currentTarget.value })} /></Field>

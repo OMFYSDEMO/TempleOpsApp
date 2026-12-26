@@ -131,6 +131,33 @@ describe("Inbox automation", () => {
     expect((await sql("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ? AND status != 'void'", b2.booking.id))[0].n).toBe(1);
   });
 
+  it("does not take the same Airpay payment twice when the STAAH Max email gives the bare itinerary number and Airpay the order id", async () => {
+    const bk = await ok("shaji", "POST", "/api/bookings", { guest_name: "Twin Payer", guest_phone: "9000000077", channel_code: "direct", check_in: "2027-11-01", check_out: "2027-11-02", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 650000 }] });
+    // Airpay's receipt was recorded with its order id (itinerary + suffix).
+    await ok("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: 525000, reference: "10609000001104432890104" });
+    // The desk then confirms the STAAH Max card for the same money under the itinerary number: refused.
+    const again = await api("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: 525000, reference: "10609000001104432890" });
+    expect(again.status).toBe(409);
+    expect(again.json.error).toMatch(/already recorded/);
+    // A different amount on the same itinerary is a second payment and is taken.
+    await ok("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: 100000, reference: "10609000001104432890105" });
+    // The STAAH Max email arriving after Airpay's receipt is marked a duplicate by the inbox too.
+    const maxMail = { from: "noreply@mybookingsite.io", subject: "The Meadows Varkala - You have received payment through STAAH Max Online Payment",
+      text: `Property\tThe Meadows Varkala\nPAYMENT RECEIVED\t25 Nov 2026\nReference: 10609000001104432890\n\nDear The Meadows Varkala,\nYou have received payment through STAAH Max Online Payment of INR 5250.\n# PAYMENT DETAILS:\nEmail:\tguest@example.com\nContact Ph:\t+91 9000000077\nBOOKING DETAILS\nBooking Reference:\t1060900000110443\nGuest Name:\tTwin Payer\nRoom Type/Rate Plan:\tPremium Lawn View / Morning Bliss\nGuest Info:\t2 Adults / 0 Children\nStay Info:\t1 Nov 2027 to 2 Nov 2027 (1 night)\nAmount Paid:\tINR 5250.00\nKind Regards,\n\nSTAAH Team\nThe Meadows Varkala` };
+    const m = await ok("prachi", "POST", "/api/inbox/ingest", maxMail);
+    expect(m.status === "duplicate" || m.auto?.note === "already recorded").toBe(true);
+    expect((await sql("SELECT COUNT(*) AS n FROM payments WHERE booking_id = ? AND status != 'void' AND amount_paise = 525000", bk.booking.id))[0].n).toBe(1);
+  });
+
+  it("refuses the same payment on one booking under an unrelated number when it would overpay the stay", async () => {
+    const bk = await ok("shaji", "POST", "/api/bookings", { guest_name: "Double Entry", guest_phone: "9000000078", channel_code: "direct", check_in: "2027-11-10", check_out: "2027-11-11", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 650000 }] });
+    const [{ gross_paise: gross }] = await sql("SELECT gross_paise FROM bookings WHERE id = ?", bk.booking.id);
+    await ok("prachi", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: gross, reference: "669255158879" });
+    const again = await api("shaji", "POST", "/api/payments", { booking_id: bk.booking.id, method: "airpay", amount_paise: gross, reference: "10609000001102669135" });
+    expect(again.status).toBe(409);
+    expect(again.json.error).toMatch(/same payment/);
+  });
+
   it("matches a hand-made Airpay link payment (short order id) to the guest's stay by mobile number", async () => {
     const bk = await ok("prachi", "POST", "/api/bookings", { guest_name: "Link Payer", guest_phone: "919900011122", guest_email: "linkpayer@example.com", channel_code: "direct", check_in: "2027-10-07", check_out: "2027-10-09", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 577500 }, { room_id: "loc_r1", nightly_rate_paise: 577500 }] });
     const receipt = "INR 23100.00\n\nCollected Successfully\n\nPAYMENT DETAILS\nMerchant Name\tMeadows Varkala\nOrder ID\t1106499\nCustomer Name\tLINK PAYER\nEmail Id\tLINKPAYER@EXAMPLE.COM\nMobile No\t919900011122\nOrder Amount\tINR 23100.00\nSurcharge\tINR 0.00\nBilled Amount\tINR 23100.00\nAirpay Id\t2094560099\nhttps://nps.airpay.co.in/view.php?id=7";
@@ -372,6 +399,45 @@ describe("STAAH booking engine (website) confirmations", () => {
     expect((await sql("SELECT room_id FROM room_nights WHERE booking_id = ?", ing.booking_id))[0].room_id).toBe("loc_r2");
   });
 
+  it("a website booking off the tariff approves itself: the guest booked and paid at the website's price", async () => {
+    // ₹21,000 incl. GST for 2 nights = ₹10,500/night, well above the Premium tariff; a hand-made booking at this rate waits for approval.
+    const ing = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@mybookingsite.io", subject: "(Confirmed) Off Tariff Guest Reservation No:1060900000105299-The Meadows Varkala", html: html("1060900000105299", "Off Tariff Guest", "Premium Lawn View", "20 Feb 2027", "22 Feb 2027", "21,000.00") });
+    expect(ing.auto.what).toBe("booked");
+    const bk = (await sql("SELECT status, rate_vs_tariff, approval_mode FROM bookings WHERE id = ?", ing.booking_id))[0];
+    expect(bk).toMatchObject({ status: "approved", rate_vs_tariff: "above", approval_mode: "auto_on_tariff" });
+    const ap = (await sql("SELECT status, note FROM approvals WHERE ref_id = ?", ing.booking_id))[0];
+    expect(ap).toMatchObject({ status: "auto", note: "website booking, paid online" });
+    // A direct booking made by hand at the same rate still goes to the revenue desk.
+    const hand = await ok("prachi", "POST", "/api/bookings", { guest_name: "Hand Made", guest_phone: "9411000201", channel_code: "direct", check_in: "2027-02-24", check_out: "2027-02-26", rooms: [{ room_id: "loc_r2", nightly_rate_paise: 1000000 }] });
+    expect(hand.booking.status).toBe("provisional");
+  });
+
+  it("different rooms on different nights: one linked booking per room, and the one Airpay payment split across them", async () => {
+    // The layout of a real confirmation (Deluxe 1 night, then Premium 2 nights), as the plain-text part reads.
+    const text = `The Meadows Varkala\nmeadowsvarkala@gmail.com\nBOOKING ID\n10609000001999990001\nConfirmed\nGUEST INFORMATION\nSplit Stay Guest\nsplit@example.com\n+91 9811100001\nDear Split Stay Guest ,\nGreetings from The Meadows !\n\nThank you for booking with us.\n\n` +
+      `Deluxe Private SitOut - MORNING BLISS\nComplimentary Wi-Fi\nDaily Set Breakfast\nCHECK-IN\n05\u200c Mar\u200c 2027\nETA 02\u200c:\u200c00\u200c PM\n→\t\nCHECK-OUT\n06\u200c Mar\u200c 2027\n12\u200c:\u200c00\u200c PM\nSplit Stay Guest · 2 adults\n05 Mar, 2027\tINR 5,000.00\nTaxes\nGoods & Services Tax\tINR 250.00\nTotal\tINR 5,250.00\nCancellation Policy\n  Room 1 :- • The guest shall be charged the total price if cancelled.\n` +
+      `Premium Lawn View - MORNING BLISS\nComplimentary Wi-Fi\nCHECK-IN\n06\u200c Mar\u200c 2027\nETA 02\u200c:\u200c00\u200c PM\n→\t\nCHECK-OUT\n08\u200c Mar\u200c 2027\n12\u200c:\u200c00\u200c PM\nSplit Stay Guest · 2 adults\n06 Mar, 2027\tINR 5,000.00\n07 Mar, 2027\tINR 5,000.00\nTaxes\nGoods & Services Tax\tINR 500.00\nTotal\tINR 10,500.00\nCancellation Policy\n  Room 1 :- • The guest shall be charged the total price if cancelled.\n` +
+      `ROOMS\nDeluxe Private SitOut\tINR 5,000.00\nPremium Lawn View\tINR 10,000.00\nSub Total\tINR 15,000.00\nTaxes\tINR 750.00\nTotal\tINR 15,750.00\nAmount Paid\tINR 15,750.00\nPayment received: INR 15,750.00 via AIRPAY\nTransaction ID: 2199999001\nWe are excited to host you !`;
+    const ing = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@mybookingsite.io", subject: "(Confirmed) Split Stay Guest Reservation No:10609000001999990001-The Meadows Varkala", text });
+    expect(ing.parsed.data.segments).toEqual([
+      expect.objectContaining({ room_name: "Deluxe Private SitOut", check_in: "2027-03-05", check_out: "2027-03-06", room_paise: 500000, total_incl_gst_paise: 525000 }),
+      expect.objectContaining({ room_name: "Premium Lawn View", check_in: "2027-03-06", check_out: "2027-03-08", room_paise: 1000000, total_incl_gst_paise: 1050000 }),
+    ]);
+    expect(ing.auto.what).toBe("booked");
+    const parts = await sql("SELECT b.id, b.external_ref, b.check_in, b.check_out, b.gross_paise, br.room_id, br.nightly_rate_paise FROM bookings b JOIN booking_rooms br ON br.booking_id = b.id WHERE b.external_ref LIKE '10609000001999990001%' ORDER BY b.check_in");
+    expect(parts).toEqual([
+      expect.objectContaining({ external_ref: "10609000001999990001", check_in: "2027-03-05", check_out: "2027-03-06", room_id: "loc_r1", nightly_rate_paise: 500000 }),
+      expect.objectContaining({ external_ref: "10609000001999990001-2", check_in: "2027-03-06", check_out: "2027-03-08", room_id: "loc_r2", nightly_rate_paise: 500000 }),
+    ]);
+    // Airpay's receipt (order id = reservation number + suffix) pays the first part what it owes and the rest to the next.
+    // (The test property has no GSTIN, so the parts carry no GST; the live property's would be 5,250 and 10,500.)
+    const rcpt = `INR 15750.00\nCollected Successfully\nOrder ID\n10609000001999990001206\nCustomer Name\nSPLIT STAY GUEST\nOrder Amount\nINR 15750.00\nAirpay Id\n2199999001\nhttps://nps.airpay.co.in/view.php?id=9`;
+    const a = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@airpay.co.in", subject: "Congratulations! Order ID 10609000001999990001206 Transaction is Successful", text: rcpt });
+    expect(a.auto.what).toBe("paid");
+    const paid = await sql("SELECT booking_id, SUM(amount_paise) AS s FROM payments WHERE booking_id IN (?, ?) AND status != 'void' GROUP BY booking_id ORDER BY s", parts[0].id, parts[1].id);
+    expect(paid).toEqual([{ booking_id: parts[0].id, s: parts[0].gross_paise }, { booking_id: parts[1].id, s: 1575000 - parts[0].gross_paise }]);
+  });
+
   it("two rooms in one confirmation: the booking total is the grand total, not the first room's line", async () => {
     // Each room line carries its own "Total"; the booking's Total comes last, after Sub Total.
     const two = html("179000000000777", "Two Rooms Guest", "Premium Lawn View", "21 Dec 2027", "22 Dec 2027", "5,292.00", "10,584.00")
@@ -454,6 +520,9 @@ describe("booking engine · cancellation of a stay still awaiting approval", () 
     const mail = (status: string) => ({ from: "noreply@mybookingsite.io", subject: `(${status}) Low Rate Reservation No:1060900000107001-The Meadows Varkala`, text: `Booking Confirmation\nBooking ID\n1060900000107001\n${status}\nGuest Information\nLow Rate\nlr@example.com\n+91 09920031314\nThank you for booking with us.\nPremium Lawn View -\nCheck-in\n15 Jun 2027\nCheck-out\n16 Jun 2027\nLow Rate · 2 adults\nTotal\nINR 1.00\nRooms\nPremium Lawn View INR 1.00\nSub Total\nINR 1.00\nTotal\nINR 1.00\nAmount Paid\nINR 0.00` });
     const ing = await ok("prachi", "POST", "/api/inbox/ingest", mail("Confirmed"));
     expect(ing.status).toBe("approved");
+    // Website bookings now approve themselves; this is one booked before that, still waiting on the revenue desk.
+    await sql("UPDATE bookings SET status = 'provisional', approval_mode = 'manual', approved_by = NULL, approved_at = NULL WHERE id = ?", ing.booking_id);
+    await sql("UPDATE approvals SET status = 'pending', decided_by = NULL, decided_at = NULL, note = 'rate_below' WHERE kind = 'booking' AND ref_id = ?", ing.booking_id);
     expect((await sql("SELECT status FROM bookings WHERE id = ?", ing.booking_id))[0].status).toBe("provisional");
     expect((await sql("SELECT status FROM approvals WHERE kind = 'booking' AND ref_id = ?", ing.booking_id))[0].status).toBe("pending");
     const canc = await ok("prachi", "POST", "/api/inbox/ingest", mail("Cancelled"));

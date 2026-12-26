@@ -45,10 +45,36 @@ export function FrontDesk({ }: { me: Me; refs: Ref }) {
           <Btn small kind="danger" onClick={() => noShow(b)}>No-show</Btn></div>
       </div>; })}
     </Card>}
+    {(q.data.overdue_departures ?? []).length > 0 && <Card tone="amb" title="Should have left · still checked in" sub="the check-out date has passed but nobody checked the guest out · set when they left, then check out">
+      {q.data.overdue_departures.map((b: any) => { const leftVal = left[b.id] ?? `${b.check_out}T11:00`; const nowLocal = nowAtProperty(); return <div className="row lrow" key={b.id}>
+        <div><div><b>{b.guest_name}</b> · {b.room_names}</div><div className="sub">{b.channel_name} · {b.collection_type === "channel_collect" ? "OTA collect — nothing to take" : b.paid_paise >= b.gross_paise ? "paid ✓" : `balance ${inr(b.gross_paise - b.paid_paise)}`} · {fmtDate(b.check_in)}→{fmtDate(b.check_out)}</div></div>
+        <div className="actions"><Status s={b.status} />
+          <label className="muted" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>Left <input type="datetime-local" value={leftVal} min={`${b.check_in}T00:00`} max={nowLocal} onChange={(e: any) => setLeft({ ...left, [b.id]: e.currentTarget.value })} /></label>
+          <Btn small kind="primary" onClick={() => act(b.id, "check-out", "Checked out ✓", { departed_at: atProperty(leftVal) })}>Check out</Btn></div>
+      </div>; })}
+    </Card>}
     <List title="Arrivals · today" rows={q.data.arrivals} verb="check-in" label="Check in" />
     <List title="Departures · today" rows={q.data.departures} verb="check-out" label="Check out" />
     <List title="In house" rows={q.data.in_house} verb="check-out" label="Check out" />
+    <TomorrowCard />
   </>;
+}
+
+/** Tomorrow's arrivals and departures, to prepare the rooms, with the same list ready to share on WhatsApp. */
+export function TomorrowCard() {
+  const q = useLoad(() => get("/bookings/frontdesk/tomorrow"), []);
+  if (!q.data) return <Loading error={q.error} />;
+  const d = q.data;
+  const label = new Date(`${d.date}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" });
+  const copy = () => run(async () => { await navigator.clipboard.writeText(d.text); }, "Copied: paste it in WhatsApp");
+  return <Card title={`Tomorrow · ${label}`} sub={`${d.arrivals.length} arrival${d.arrivals.length === 1 ? "" : "s"} · ${d.departures.length} departure${d.departures.length === 1 ? "" : "s"} · ${d.staying_on} staying on · prepare the rooms`}
+    actions={<><a className="btn small primary" href={`https://wa.me/?text=${encodeURIComponent(d.text)}`} target="_blank" rel="noopener">Send on WhatsApp</a><Btn small onClick={copy}>Copy</Btn></>}>
+    {d.arrivals.length === 0 ? <Empty>No arrivals tomorrow.</Empty> : d.arrivals.map((b: any) => <div className="row" key={b.id}><div>
+      <div><b>{b.guest_name}</b> · {b.room_names ?? "room not set"}</div>
+      <div className="sub">{b.nights} night{b.nights === 1 ? "" : "s"} · {b.adults} adult{b.adults === 1 ? "" : "s"}{b.children ? ` + ${b.children} child${b.children === 1 ? "" : "ren"}` : ""} · {b.channel_name} · {b.balance_paise > 0 ? `${inr(b.balance_paise)} to collect` : b.collection_type === "channel_collect" ? "paid to OTA" : "paid ✓"}{b.foreign ? " · passport + visa, Form C" : ""}</div>
+    </div><div className="actions">{b.status === "provisional" && <Status s="provisional" />}</div></div>)}
+    {d.departures.length > 0 && <><h3 style={{ marginTop: "12px" }}>Leaving tomorrow</h3>{d.departures.map((b: any) => <div className="row" key={b.id}><div><div>{b.guest_name} · {b.room_names ?? "room not set"}</div>{b.balance_paise > 0 && <div className="sub">{inr(b.balance_paise)} to collect</div>}</div></div>)}</>}
+  </Card>;
 }
 
 const METHODS = [["upi", "UPI"], ["cash", "Cash"], ["card", "Card (POS)"], ["airpay", "Airpay link"], ["bank", "Bank"]] as const;

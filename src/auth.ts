@@ -151,6 +151,12 @@ export const CAN: Record<string, Role[]> = {
   ids_capture: ["property", "owner"],
   ids_view: ["sales", "property", "revenue", "owner"],
   form_c: ["sales", "revenue", "owner"],
+  // Sales salary: the owner and the CA see everyone's; a salesperson sees their own (enforced in the route).
+  salary: ["sales", "owner", "accountant"],
+  // Bills for the CA (OTA invoices, GST challans and returns, TDS/TCS certificates): the revenue desk and the owner
+  // upload, the CA downloads and ticks them as checked.
+  bills_upload: ["revenue", "owner"],
+  bills_view: ["revenue", "owner", "accountant"],
 };
 
 export function allowed(actor: Actor, cap: keyof typeof CAN): boolean {

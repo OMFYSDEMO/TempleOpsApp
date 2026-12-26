@@ -159,11 +159,12 @@ async function applyAutomation(env: Env, propertyId: string, iid: string, status
 
 /**
  * Cron: cards that wait on something people do elsewhere are tried again: a payment link closes once its booking is
- * added, a cancellation once its booking can be found, a change once the booking matches it. No email is re-read.
+ * added, a cancellation once its booking can be found, a change once the booking matches it, an OTA arrivals check
+ * once every listed guest is in AVOS. No email is re-read.
  */
 export async function recheckWaiting(env: Env, propertyId: string) {
   const rows = await all<any>(env.DB, `SELECT id, source, kind, external_ref, parsed_json, subject, status FROM inbox_items
-     WHERE property_id = ? AND status = 'pending' AND kind IN ('payment_request','cancellation','modification') ORDER BY received_at LIMIT 25`, propertyId);
+     WHERE property_id = ? AND status = 'pending' AND kind IN ('payment_request','cancellation','modification','arrivals_summary') ORDER BY received_at LIMIT 25`, propertyId);
   for (const r of rows) {
     const data = JSON.parse(r.parsed_json ?? "{}");
     const parsed = { source: r.source, kind: r.kind, external_ref: r.external_ref, data, confidence: data.confidence ?? "high" } as ParsedEmail;
@@ -273,7 +274,7 @@ r.post("/:id/approve", async (c) => {
     const result = await createBooking(c.env.DB, actor, p, {
       guest: { name: str(d.guest_name, "guest_name"), phone: d.guest_phone ?? null, email: d.guest_email ?? null },
       channelCode, externalRef: item.external_ref, checkIn, checkOut, rooms: roomIds.map((roomId) => ({ roomId, nightlyRatePaise: nightly })),
-      inboxItemId: item.id, isOta: channelCode !== "direct", notes: `from ${item.source} email ${item.subject}`,
+      inboxItemId: item.id, isOta: channelCode !== "direct", websitePaid: item.source === "bookingengine" && channelCode === "direct", notes: `from ${item.source} email ${item.subject}`,
     });
     const b = new Batch(c.env.DB, actor);
     b.add("UPDATE inbox_items SET status = 'approved', booking_id = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?", result.id, actor.id, nowIso(), item.id);

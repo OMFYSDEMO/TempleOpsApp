@@ -18,6 +18,8 @@ import admin from "./routes/admin";
 import hooks from "./routes/hooks";
 import work from "./routes/work";
 import ids from "./routes/ids";
+import salary from "./routes/salary";
+import bills from "./routes/bills";
 import auth from "./routes/auth";
 import { runCron } from "./cron";
 import { handleEmail } from "./email/handler";
@@ -54,6 +56,8 @@ api.route("/settlements", settlements);
 api.route("/recon", recon);
 api.route("/reports", reports);
 api.route("/close", close);
+api.route("/salary", salary);
+api.route("/bills", bills);
 api.route("/", admin);
 app.route("/api", api);
 

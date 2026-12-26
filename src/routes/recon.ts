@@ -143,12 +143,24 @@ r.post("/:id/match", async (c) => {
   if (l.status === "matched") throw new HttpError(409, "already matched");
   const x = await body(c);
   const kind = oneOf(x.kind, "kind", ["payment", "transfer", "settlement", "expense"] as const);
-  const target = str(x.id, "id");
+  const typed = str(x.id, "id").trim();
+  // The desk may type the record's id or its reference (UTR, UPI number, payout ref). Either way it must be a real
+  // record of that kind; staff typed "payment" into the id box and the line looked matched to nothing.
+  const TABLE = { payment: ["payments", "received_on"], transfer: ["transfers", "on_date"], settlement: ["settlements", "payout_on"], expense: ["expenses", "on_date"] } as const;
+  const [table] = TABLE[kind];
+  const hits = await all<{ id: string; amount: number }>(c.env.DB, `SELECT id, ${kind === "settlement" ? "COALESCE(received_paise, expected_paise)" : "amount_paise"} AS amount FROM ${table}
+     WHERE property_id = ? AND (id = ? OR ${kind === "settlement" ? "payout_ref" : "reference"} LIKE ?) ${kind === "payment" ? "AND status != 'void'" : kind === "settlement" ? "" : "AND voided_at IS NULL"} LIMIT 5`, p.id, typed, `%${typed}%`);
+  if (hits.length === 0) throw new HttpError(400, `no ${kind} with id or reference "${typed}"`);
+  const byId = hits.filter((h) => h.id === typed);
+  const pool = byId.length ? byId : hits;
+  const exact = pool.filter((h) => Math.abs(h.amount) === Math.abs(l.amount_paise));
+  if (exact.length !== 1) throw new HttpError(400, exact.length > 1 ? `"${typed}" matches ${exact.length} ${kind}s of that amount; use the record id` : `that ${kind} is ${Math.abs(pool[0].amount) / 100}, the bank line ${Math.abs(l.amount_paise) / 100}`);
+  const target = exact[0].id;
   const b = new Batch(c.env.DB, actor);
   b.add("UPDATE bank_statement_lines SET status = 'proposed', tier = 0, match_kind = ?, match_id = ?, match_json = ? WHERE id = ?", kind, target, JSON.stringify({ label: "manual", manual: true }), l.id);
   b.audit("recon.manual_match", "bank_line", l.id, { status: l.status }, { kind, id: target });
   await b.run();
-  return c.json({ ok: true, next: "accept" });
+  return c.json({ ok: true, id: target, next: "accept" });
 });
 
 r.post("/:id/carry", async (c) => {
