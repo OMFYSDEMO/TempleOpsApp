@@ -35,3 +35,25 @@ describe("Room rates", () => {
     expect((await ok("shaji", "GET", "/api/rates")).rate_cards.length).toBeGreaterThan(0);
   });
 });
+
+describe("Sales quoting their own price", () => {
+  it("quotes a higher price freely; below the room rate needs a reason, tells revenue, and the booking still goes for approval", async () => {
+    const room = (await sql("SELECT id FROM locations WHERE kind = 'room' ORDER BY id LIMIT 1"))[0].id;
+    const card = (await sql("SELECT rate_paise FROM rate_cards WHERE room_id = ? AND from_date IS NULL", room))[0].rate_paise;
+    const lead = await ok("prachi", "POST", "/api/leads", { name: "Offer Guest", phone: "9500000888", source: "instagram", check_in: "2027-04-10", check_out: "2027-04-12" });
+    const up = await ok("prachi", "POST", `/api/leads/${lead.id}/quote`, { room_ids: [room], rates: { [room]: card + 50000 } });
+    expect(up.quote).toMatchObject({ below_rate: false });
+    expect(up.whatsapp_text).toContain(((card + 50000) / 100).toLocaleString("en-IN"));
+    const low = card - 100000;
+    expect((await api("prachi", "POST", `/api/leads/${lead.id}/quote`, { room_ids: [room], rates: { [room]: low } })).status).toBe(400);
+    const before = (await sql("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'quote_below_rate'"))[0].n;
+    const q = await ok("prachi", "POST", `/api/leads/${lead.id}/quote`, { room_ids: [room], rates: { [room]: low }, reason: "repeat guest, 2 nights" });
+    expect(q.quote).toMatchObject({ below_rate: true, reason: "repeat guest, 2 nights" });
+    expect(q.quote.lines[0]).toMatchObject({ nightly_rate_paise: low, rate_card_paise: card, below_rate: true });
+    expect((await sql("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'quote_below_rate'"))[0].n).toBeGreaterThan(before);
+    const won = await ok("prachi", "POST", `/api/leads/${lead.id}/won`, {});
+    const [bk] = await sql("SELECT status, notes FROM bookings WHERE id = ?", won.booking.id);
+    expect(bk.status).toBe("provisional");
+    expect(bk.notes).toContain("repeat guest");
+  });
+});

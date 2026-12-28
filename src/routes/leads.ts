@@ -167,32 +167,47 @@ r.post("/:id/quote", async (c) => {
   const checkIn = date(x.check_in ?? l.check_in, "check_in"); const checkOut = date(x.check_out ?? l.check_out, "check_out");
   const roomIds: string[] = Array.isArray(x.room_ids) ? x.room_ids.map(String) : [];
   if (!roomIds.length) throw new HttpError(400, "room_ids required");
-  const overrides: Record<string, number> = (x.rates as Record<string, number>) ?? {};
+  // Sales may quote their own price per room (a festival offer, a repeat guest, a long stay). Below the room rate needs a reason;
+  // the revenue desk is told at once, and the booking it becomes still goes to them for approval.
+  const overrides: Record<string, number> = {};
+  for (const [k, v] of Object.entries((x.rates ?? {}) as Record<string, unknown>)) {
+    if (v === null || v === undefined || v === "") continue;
+    overrides[k] = int(v, `rates[${k}]`, { min: 100 });
+  }
   const cards = await all<RateCardRow>(c.env.DB, "SELECT room_id, rate_paise, from_date, to_date, priority FROM rate_cards WHERE property_id = ?", p.id);
   const rooms = await all<{ id: string; name: string }>(c.env.DB, `SELECT id, name FROM locations WHERE property_id = ? AND kind = 'room' AND id IN (${roomIds.map(() => "?").join(",")})`, p.id, ...roomIds);
   if (rooms.length !== roomIds.length) throw new HttpError(400, "unknown room");
   const taken = await conflicts(c.env.DB, p.id, roomIds, checkIn, checkOut, { ignoreLeadId: l.id });
   const policy = gstPolicy(p);
   const lines = rooms.map((room) => {
-    let roomTotal = 0, gst = 0, onTariff = true; const nights = nightsOf(checkIn, checkOut);
-    let rate: number | null = null;
+    let roomTotal = 0, gst = 0, onTariff = true, below = false; const nights = nightsOf(checkIn, checkOut);
+    let rate: number | null = null; let card: number | null = null;
     for (const n of nights) {
       const tariff = tariffFor(cards, room.id, n);
       const sold = overrides[room.id] ?? tariff;
       if (sold === null || sold === undefined) throw new HttpError(400, `no tariff for ${room.name} on ${n}; pass rates[${room.id}]`);
       if (tariff !== null && Math.abs(sold - tariff) > 100) onTariff = false;
+      if (tariff !== null && sold < tariff - 100) below = true;
+      if (card === null) card = tariff;
       const line = computeRoomLine(policy, { roomId: room.id, nights: 1, nightlyRatePaise: sold, declaredTariffPaise: tariff ?? sold });
       roomTotal += line.roomTotalPaise; gst += line.gstPaise; rate = sold;
     }
-    return { room_id: room.id, room_name: room.name, nights: nights.length, nightly_rate_paise: rate, room_total_paise: roomTotal, gst_paise: gst, on_tariff: onTariff };
+    return { room_id: room.id, room_name: room.name, nights: nights.length, nightly_rate_paise: rate, rate_card_paise: card, room_total_paise: roomTotal, gst_paise: gst, on_tariff: onTariff, below_rate: below };
   });
+  const belowRate = lines.some((q) => q.below_rate);
+  const reason = belowRate ? str(x.reason, "reason (why this price is below the room rate)", { max: 200 }).trim() : (optStr(x.reason, "reason") ?? null);
+  if (belowRate && !reason) throw new HttpError(400, "reason (why this price is below the room rate) is required");
   const total = lines.reduce((a, q) => a + q.room_total_paise + q.gst_paise, 0);
   const expires = addHours(nowIso(), p.quote_valid_hours);
-  const quote = { check_in: checkIn, check_out: checkOut, lines, room_total_paise: lines.reduce((a, q) => a + q.room_total_paise, 0), gst_paise: lines.reduce((a, q) => a + q.gst_paise, 0), total_paise: total, gst_applicable: !!p.gstin, on_tariff: lines.every((q) => q.on_tariff), availability_conflicts: taken };
+  const quote = { check_in: checkIn, check_out: checkOut, lines, room_total_paise: lines.reduce((a, q) => a + q.room_total_paise, 0), gst_paise: lines.reduce((a, q) => a + q.gst_paise, 0), total_paise: total, gst_applicable: !!p.gstin, on_tariff: lines.every((q) => q.on_tariff), below_rate: belowRate, reason, quoted_by: c.get("actor").name, availability_conflicts: taken };
   const b = new Batch(c.env.DB, c.get("actor"));
   b.add("UPDATE leads SET status = 'quoted', check_in = ?, check_out = ?, rooms_wanted = ?, quote_json = ?, quote_total_paise = ?, quote_expires_at = ?, first_response_at = COALESCE(first_response_at, ?), updated_at = ? WHERE id = ?",
     checkIn, checkOut, roomIds.length, JSON.stringify(quote), total, expires, nowIso(), nowIso(), l.id);
-  b.audit("lead.quote", "lead", l.id, { status: l.status }, { status: "quoted", total_paise: total, expires_at: expires });
+  b.audit("lead.quote", "lead", l.id, { status: l.status }, { status: "quoted", total_paise: total, expires_at: expires, below_rate: belowRate, reason, rates: lines.map((q) => ({ room: q.room_name, quoted: q.nightly_rate_paise, rate_card: q.rate_card_paise })) });
+  if (belowRate) {
+    const detail = lines.filter((q) => q.below_rate).map((q) => `${q.room_name} ₹${(q.nightly_rate_paise! / 100).toLocaleString("en-IN")} (rate ₹${((q.rate_card_paise ?? 0) / 100).toLocaleString("en-IN")})`).join(", ");
+    await notifyRole(b, p.id, "revenue", "quote_below_rate", `${c.get("actor").name} quoted ${l.guest_name} below rate: ${detail} · ${checkIn} · reason: ${reason}`, { kind: "lead", id: l.id });
+  }
   await b.run();
   const guestFirst = (l.guest_name as string).split(" ")[0];
   const waText = `Hi ${guestFirst}, thank you for your enquiry at ${p.name}. ${lines.map((q) => `${q.room_name} × ${q.nights} night(s) @ ₹${(q.nightly_rate_paise! / 100).toLocaleString("en-IN")}`).join(", ")}. Total ₹${(total / 100).toLocaleString("en-IN")}${p.gstin ? " incl. GST" : ""}, valid ${p.quote_valid_hours} h. Reply to confirm and we will hold the rooms.`;
@@ -231,7 +246,7 @@ r.post("/:id/won", async (c) => {
     channelCode: "direct",
     checkIn: q.check_in, checkOut: q.check_out, adults: l.adults, children: l.children,
     rooms: q.lines.map((ln: any) => ({ roomId: ln.room_id, nightlyRatePaise: ln.nightly_rate_paise })),
-    leadId: l.id, salespersonId: l.assigned_to, notes: optStr(x.notes, "notes"), isOta: false,
+    leadId: l.id, salespersonId: l.assigned_to, notes: optStr(x.notes, "notes") ?? (q.reason ? `Quoted ${q.below_rate ? "below rate" : "special price"} by ${q.quoted_by ?? "sales"}: ${q.reason}` : null), isOta: false,
   });
   return c.json({ booking: result }, 201);
 });
