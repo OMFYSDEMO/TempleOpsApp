@@ -11,6 +11,7 @@ import { GuestIds } from "./screens/ids";
 import { Marketing } from "./screens/marketing";
 import { Salary } from "./screens/salary";
 import { Bills } from "./screens/bills";
+import { Rates } from "./screens/rates";
 import { Login, ResetPassword, ChangePassword } from "./screens/auth";
 import { Icon } from "./icons";
 
@@ -34,6 +35,7 @@ const SCREENS: Screen[] = [
   { key: "tasks", label: "Tasks", cap: "tasks", group: "Property", comp: Tasks, mobile: true, icon: "tasks" },
   { key: "pexp", label: "Expenses & petty cash", cap: "petty_expenses", group: "Property", comp: Expenses, icon: "receipt" },
   { key: "appr", label: "Approvals", cap: "approvals", group: "Revenue", comp: Approvals, mobile: true, icon: "check" },
+  { key: "rates", label: "Room rates", cap: "rates", group: "Revenue", comp: Rates, icon: "percent" },
   { key: "payouts", label: "OTA payouts", cap: "settlements", group: "Revenue", comp: Payouts, icon: "swap" },
   { key: "recon", label: "Smart Reconcile", cap: "recon", group: "Revenue", comp: Reconcile, icon: "reconcile" },
   { key: "revdash", label: "Revenue overview", cap: "revenue_reports", group: "Revenue", comp: RevenueOverview, icon: "chart" },

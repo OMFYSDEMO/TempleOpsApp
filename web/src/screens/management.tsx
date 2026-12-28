@@ -272,7 +272,6 @@ export function Admin({ refs }: { me: Me; refs: Ref }) {
   const [nu, setNu] = useState({ email: "", name: "", role: "sales" });
   const [p, setP] = useState<any>(null);
   const cur = p ?? prop.data?.property;
-  const [rc, setRc] = useState({ room_id: refs.locations.find((l) => l.kind === "room")?.id ?? "", name: "Peak", rate: "", from_date: "", to_date: "", priority: 10 });
   return <>
     <h1>Settings &amp; users <small>owner only</small></h1>
     <div className="grid two">
@@ -290,8 +289,7 @@ export function Admin({ refs }: { me: Me; refs: Ref }) {
     <div className="grid two">
       <Card title="Channels · payout terms" sub="commission and the GST on it, payment fee, TCS and TDS per channel — the payout formula reads these">{refs.channels.map((c) => <details key={c.id}><summary>{c.name} · {c.collection_type.replace("_", " ")} · {c.commission_bp / 100}%{c.commission_gst_bp ? ` + ${c.commission_gst_bp / 100}% GST` : ""}{c.commission_rcm_bp ? ` (${c.commission_rcm_bp / 100}% RCM)` : ""} / fee {c.payment_fee_bp / 100}% / TCS {c.tcs_bp / 100}% / TDS {c.tds_bp / 100}%</summary><ChannelEdit c={c} /></details>)}</Card>
       <AreasEquipment refs={refs} />
-      <Card title="Tariff card" sub="per room; a dated card with higher priority overrides the standard rate">{refs.locations.filter((l) => l.kind === "room").map((r) => <div key={r.id}><b>{r.name}</b>{refs.rate_cards.filter((c) => c.room_id === r.id).map((c) => <div className="row" key={c.id}><div>{c.name}{c.from_date ? ` · ${fmtDate(c.from_date)} → ${fmtDate(c.to_date)}` : " · always"} · p{c.priority}</div><div className="actions"><b className="num">{inr(c.rate_paise)}</b><Btn small kind="danger" title="Remove this rate" onClick={async () => { if (await askConfirm("Remove this rate card?", "Bookings already made keep their price; new bookings use the next card that applies.", { ok: "Remove", danger: true })) await run(async () => { await del(`/admin/rate-cards/${c.id}`); location.reload(); }, "Removed"); }}>Remove</Btn></div></div>)}</div>)}
-        <details><summary>Add card</summary><Field label="Room"><select value={rc.room_id} onChange={(e: any) => setRc({ ...rc, room_id: e.currentTarget.value })}>{refs.locations.filter((l) => l.kind === "room").map((r) => <option value={r.id}>{r.name}</option>)}</select></Field><div className="grid two"><Field label="Name"><input value={rc.name} onChange={(e: any) => setRc({ ...rc, name: e.currentTarget.value })} /></Field><Field label="Rate ex-GST (₹)"><input inputMode="decimal" value={rc.rate} onChange={(e: any) => setRc({ ...rc, rate: e.currentTarget.value })} /></Field><Field label="From"><input type="date" value={rc.from_date} onChange={(e: any) => setRc({ ...rc, from_date: e.currentTarget.value })} /></Field><Field label="To"><input type="date" value={rc.to_date} onChange={(e: any) => setRc({ ...rc, to_date: e.currentTarget.value })} /></Field></div><div className="actions end"><Btn kind="primary" onClick={() => run(async () => { await post("/admin/rate-cards", { room_id: rc.room_id, name: rc.name, rate_paise: Math.round(Number(rc.rate) * 100), from_date: rc.from_date || null, to_date: rc.to_date || null, priority: rc.priority }); location.reload(); }, "Card added")}>Add</Btn></div></details></Card>
+      <Card title="Room rates" sub="moved to Revenue → Room rates, where the revenue desk keeps them in line with STAAH and the OTAs"><div className="actions"><a className="btn" href="#rates">Open Room rates</a></div></Card>
     </div>
   <AccountsSettings />
   <DriveSettings />

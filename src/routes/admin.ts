@@ -204,25 +204,6 @@ admin.patch("/accounts/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-admin.post("/rate-cards", async (c) => {
-  const p = c.get("property"); const x = await body(c);
-  const room = await one(c.env.DB, "SELECT id FROM locations WHERE id = ? AND property_id = ? AND kind = 'room'", str(x.room_id, "room_id"), p.id);
-  if (!room) throw new HttpError(400, "unknown room");
-  const rid = id("rc");
-  const b = new Batch(c.env.DB, c.get("actor"));
-  b.add("INSERT INTO rate_cards (id, property_id, room_id, name, rate_paise, from_date, to_date, priority) VALUES (?,?,?,?,?,?,?,?)", rid, p.id, x.room_id, str(x.name, "name"), paise(x.rate_paise, "rate_paise"), optDate(x.from_date, "from_date"), optDate(x.to_date, "to_date"), int(x.priority ?? 0, "priority", { min: 0, optional: true }));
-  b.audit("rate_card.create", "rate_card", rid, null, x);
-  await b.run();
-  return c.json({ id: rid }, 201);
-});
-admin.delete("/rate-cards/:id", async (c) => {
-  const p = c.get("property");
-  const b = new Batch(c.env.DB, c.get("actor"));
-  b.add("DELETE FROM rate_cards WHERE id = ? AND property_id = ?", c.req.param("id"), p.id);
-  b.audit("rate_card.delete", "rate_card", c.req.param("id"), null, null);
-  await b.run();
-  return c.json({ ok: true });
-});
 /** Common areas and the equipment in them (kitchen: microwave, oven, fridge…), for maintenance tasks. */
 admin.post("/locations", async (c) => {
   const p = c.get("property"); const x = await body(c);

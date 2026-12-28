@@ -141,6 +141,8 @@ export const CAN: Record<string, Role[]> = {
   close: ["accountant", "owner"],
   gst: ["accountant", "owner"],
   admin: ["owner"],
+  // Room rates (tariff card): the revenue desk sets them alongside STAAH and the OTAs; the owner is told of each change.
+  rates: ["revenue", "owner"],
   audit: ["owner", "accountant", "revenue"],
   // What an account holds (cash in hand, petty cash, banks). Not the front desk: the person holding the cash counts it
   // without seeing the books' figure (a blind count) and the revenue desk checks the difference.
