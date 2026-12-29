@@ -57,6 +57,10 @@ describe("WhatsApp enquiries", () => {
     expect(w).toMatchObject({ source: "whatsapp", name: "Wati Guest" });
     await post({ eventType: "sessionMessageSent", id: "wati-2", waId: "919800000105", text: "Yes, available", owner: true });
     expect((await leadsFor("9800000105"))[0].status).toBe("contacted");
+    const before = (await sql("SELECT COUNT(*) AS n FROM lead_activity"))[0].n;
+    await post({ eventType: "sentMessageDELIVERED", id: "wati-3", waId: "919800000105", owner: true });
+    await post({ eventType: "sentMessageREAD", id: "wati-4", waId: "919800000105", owner: true });
+    expect((await sql("SELECT COUNT(*) AS n FROM lead_activity"))[0].n).toBe(before);
     await post({ type: "message_received", data: { customer: { phone_number: "9800000104", country_code: "91", traits: { name: "Plain Format" } }, message: { message: "Need a room for 3 nights" } } });
     const [lead] = await leadsFor("9800000104");
     expect(lead).toMatchObject({ source: "whatsapp", name: "Plain Format" });

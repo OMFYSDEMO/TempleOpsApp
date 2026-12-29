@@ -299,6 +299,8 @@ export function parseWhatsApp(payload: any): WaMsg[] {
   }
   const f = flat(payload);
   const dirRaw = (pickKey(f, "direction", "eventtype", "event_type", "event", "type") ?? "").toLowerCase();
+  // Delivery/read receipts and other status events carry no message: nothing to record.
+  if (/delivered|read$|failed|replied|status/.test(dirRaw)) return out;
   const owner = pickKey(f, "owner", "from_me", "fromme", "is_outgoing");
   const dir: "in" | "out" = owner !== null ? (/^(true|1)$/i.test(owner) ? "out" : "in") : /out|sent|echo|agent/.test(dirRaw) && !/received|incoming/.test(dirRaw) ? "out" : "in";
   const cc = pickKey(f, "country_code");
