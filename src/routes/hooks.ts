@@ -260,4 +260,112 @@ r.post("/leads/meta", async (c) => {
   return c.json({ received: out.length, leads: out });
 });
 
+/**
+ * WhatsApp enquiries (the sales number on the WhatsApp Business Platform, shared with the phone app via coexistence).
+ * Accepts Meta's own webhook format (as Meta or a partner such as Interakt/AiSensy/WATI forwards it) and a plain
+ * {phone, name, message, direction} body for partners with their own format.
+ *  - A guest's message with no open lead becomes a new lead for sales. A chat that started from an Instagram or
+ *    Facebook ad carries Meta's referral, so the lead is tagged with that platform and the ad's headline.
+ *  - A guest with an open lead: the message is added to that lead's history; no second card.
+ *  - A guest staying with us now or soon (a booking that has not ended): not a sales enquiry, nothing is created.
+ *  - The salesperson's replies from the phone app (Meta "message echoes"): added to the lead, and the first one marks
+ *    the lead contacted with its response time.
+ * Every message is logged in hook_deliveries; Meta's message id makes a re-delivery a no-op.
+ */
+type WaMsg = { dir: "in" | "out"; wamid: string | null; phone: string | null; name: string | null; text: string; referral: { source_url?: string; source_id?: string; source_type?: string; headline?: string; body?: string; ctwa_clid?: string } | null; at: string | null };
+
+function waText(m: any): string {
+  if (!m || typeof m !== "object") return "";
+  if (m.text?.body) return String(m.text.body);
+  if (m.button?.text) return String(m.button.text);
+  if (m.interactive) return String(m.interactive.button_reply?.title ?? m.interactive.list_reply?.title ?? "[reply]");
+  const media = ["image", "video", "audio", "document", "sticker", "location", "contacts"].find((k) => m[k]);
+  if (media) return `[${media}]${m[media]?.caption ? ` ${m[media].caption}` : m[media]?.filename ? ` ${m[media].filename}` : ""}`;
+  return m.type ? `[${m.type}]` : "";
+}
+
+export function parseWhatsApp(payload: any): WaMsg[] {
+  const out: WaMsg[] = [];
+  const ts = (t: unknown) => (t && /^\d+$/.test(String(t)) ? new Date(Number(t) * 1000).toISOString() : null);
+  if (Array.isArray(payload?.entry)) {
+    for (const entry of payload.entry) for (const ch of entry.changes ?? []) {
+      const v = ch.value ?? {};
+      const names: Record<string, string> = {};
+      for (const ct of v.contacts ?? []) if (ct?.wa_id) names[String(ct.wa_id)] = ct.profile?.name ?? null;
+      for (const m of v.messages ?? []) out.push({ dir: "in", wamid: m.id ?? null, phone: m.from ?? null, name: names[String(m.from)] ?? null, text: waText(m), referral: m.referral ?? null, at: ts(m.timestamp) });
+      for (const m of v.message_echoes ?? []) out.push({ dir: "out", wamid: m.id ?? null, phone: m.to ?? null, name: null, text: waText(m), referral: null, at: ts(m.timestamp) });
+    }
+    return out;
+  }
+  const f = flat(payload);
+  const dirRaw = (pickKey(f, "direction", "eventtype", "event_type", "event", "type") ?? "").toLowerCase();
+  const owner = pickKey(f, "owner", "from_me", "fromme", "is_outgoing");
+  const dir: "in" | "out" = owner !== null ? (/^(true|1)$/i.test(owner) ? "out" : "in") : /out|sent|echo|agent/.test(dirRaw) && !/received|incoming/.test(dirRaw) ? "out" : "in";
+  const cc = pickKey(f, "country_code");
+  let phone = pickKey(f, "waid", "wa_id", "phone", "phone_number", "mobile", "from", "sender", "customer_phone", "whatsapp_number", "to");
+  if (phone && cc && phone.replace(/\D/g, "").length === 10) phone = `${cc}${phone}`;
+  const text = pickKey(f, "message", "text", "body", "content", "msg") ?? "";
+  if (phone || text) out.push({ dir, wamid: pickKey(f, "message_id", "wamid", "id"), phone, name: pickKey(f, "sendername", "name", "sender_name", "profile_name", "customer_name", "full_name"), text, referral: null, at: null });
+  return out;
+}
+
+function waSource(ref: WaMsg["referral"]): { source: string; ad_name: string | null; campaign: string | null; utm_source: string | null } {
+  if (!ref) return { source: "whatsapp", ad_name: null, campaign: null, utm_source: null };
+  const url = String(ref.source_url ?? "");
+  const source = /instagram/i.test(url) ? "instagram" : /facebook|fb\.(me|com)/i.test(url) || ref.source_type === "ad" || ref.source_type === "post" ? "facebook" : "whatsapp";
+  return { source, ad_name: ref.headline ?? ref.body ?? null, campaign: ref.source_id ? `Meta ${ref.source_type ?? "ad"} ${ref.source_id}` : null, utm_source: source };
+}
+
+r.get("/whatsapp", (c) => {
+  const secret = c.env.HOOK_SECRET;
+  if (secret && c.req.query("hub.mode") === "subscribe" && c.req.query("hub.verify_token") === secret) return c.text(c.req.query("hub.challenge") ?? "");
+  return c.text("forbidden", 403);
+});
+r.post("/whatsapp", async (c) => {
+  const propertyId = gate(c);
+  const raw = await c.req.arrayBuffer();
+  const sig = c.req.header("x-hub-signature-256");
+  if (c.env.META_APP_SECRET && sig && !(await metaSignatureOk(c.env.META_APP_SECRET, sig, raw))) throw new HttpError(401, "bad signature");
+  let payload: any;
+  const body = new TextDecoder().decode(raw);
+  try { payload = body.trim().startsWith("{") ? JSON.parse(body) : Object.fromEntries(new URLSearchParams(body)); } catch { throw new HttpError(400, "body must be JSON"); }
+  const results: { outcome: string; lead_id: string | null }[] = [];
+  const msgs = parseWhatsApp(payload);
+  for (const m of msgs) {
+    const did = id("hkd");
+    const record = async (outcome: string, leadId: string | null) => {
+      await c.env.DB.prepare("INSERT INTO hook_deliveries (id, property_id, hook, payload_json, lead_id, outcome, note) VALUES (?,?,?,?,?,?,?)").bind(did, propertyId, "whatsapp", JSON.stringify({ ...m, text: m.text.slice(0, 1000) }), leadId, outcome, m.wamid ? `wamid:${m.wamid}` : null).run();
+      results.push({ outcome, lead_id: leadId });
+    };
+    if (m.wamid && await one(c.env.DB, "SELECT id FROM hook_deliveries WHERE property_id = ? AND hook = 'whatsapp' AND note = ?", propertyId, `wamid:${m.wamid}`)) { results.push({ outcome: "duplicate", lead_id: null }); continue; }
+    const phone = normalisePhone(m.phone);
+    if (!phone) { await record("skipped:no phone", null); continue; }
+    const text = m.text.trim().slice(0, 1000);
+    const open = await one<{ id: string; status: string; first_response_at: string | null }>(c.env.DB,
+      "SELECT l.id, l.status, l.first_response_at FROM leads l JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND substr(g.phone, -10) = substr(?, -10) AND l.status NOT IN ('won','lost') ORDER BY l.created_at DESC LIMIT 1", propertyId, phone);
+    const now = new Date().toISOString();
+    if (m.dir === "out") {
+      if (!open) { await record("skipped:reply with no open lead", null); continue; }
+      const b = new Batch(c.env.DB, null);
+      b.add("INSERT INTO lead_activity (id, property_id, lead_id, user_id, kind, text) VALUES (?,?,?,?,?,?)", id("lac"), propertyId, open.id, null, "note", `WhatsApp reply: ${text}`);
+      b.add("UPDATE leads SET status = CASE WHEN status = 'new' THEN 'contacted' ELSE status END, first_response_at = COALESCE(first_response_at, ?), updated_at = ? WHERE id = ?", m.at ?? now, now, open.id);
+      await b.run(); await record("reply", open.id); continue;
+    }
+    if (open) {
+      await c.env.DB.batch([
+        c.env.DB.prepare("INSERT INTO lead_activity (id, property_id, lead_id, user_id, kind, text) VALUES (?,?,?,?,?,?)").bind(id("lac"), propertyId, open.id, null, "note", `WhatsApp from guest: ${text}`),
+        c.env.DB.prepare("UPDATE leads SET updated_at = ? WHERE id = ?").bind(now, open.id),
+      ]);
+      await record("message", open.id); continue;
+    }
+    const staying = await one(c.env.DB, "SELECT b.id FROM bookings b JOIN guests g ON g.id = b.guest_id WHERE b.property_id = ? AND substr(g.phone, -10) = substr(?, -10) AND b.status NOT IN ('cancelled','no_show') AND b.check_out >= date('now', '-1 day') LIMIT 1", propertyId, phone);
+    if (staying) { await record("skipped:guest has a current booking", null); continue; }
+    const src = waSource(m.referral);
+    const res = await createLeadFromHook(c.env, propertyId, { source: src.source, name: (m.name ?? "").trim() || `WhatsApp +${phone}`, phone, notes: text ? `WhatsApp: ${text}` : "WhatsApp enquiry", campaign: src.campaign, ad_name: src.ad_name, utm_source: src.utm_source, utm_medium: m.referral ? "whatsapp_ad" : "whatsapp", external_ref: null });
+    await c.env.DB.prepare("INSERT INTO lead_activity (id, property_id, lead_id, user_id, kind, text) VALUES (?,?,?,?,?,?)").bind(id("lac"), propertyId, res.id, null, "note", `WhatsApp from guest: ${text}`).run();
+    await record(res.duplicate ? "message" : "created", res.id);
+  }
+  return c.json({ received: msgs.length, results });
+});
+
 export default r;
