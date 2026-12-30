@@ -13,7 +13,7 @@ const inr = (p: number) => `₹${(p / 100).toLocaleString("en-IN")}`;
 
 r.get("/", async (c) => {
   const p = c.get("property");
-  const cards = await all(c.env.DB, "SELECT rc.id, rc.room_id, l.name AS room_name, rc.name, rc.rate_paise, rc.from_date, rc.to_date, rc.priority FROM rate_cards rc JOIN locations l ON l.id = rc.room_id WHERE rc.property_id = ? ORDER BY l.name, rc.priority, rc.from_date", p.id);
+  const cards = await all(c.env.DB, "SELECT rc.id, rc.room_id, l.name AS room_name, rc.name, rc.rate_paise, rc.from_date, rc.to_date, rc.priority, rc.segment FROM rate_cards rc JOIN locations l ON l.id = rc.room_id WHERE rc.property_id = ? ORDER BY l.name, rc.priority, rc.from_date", p.id);
   return c.json({ rate_cards: cards });
 });
 
@@ -39,13 +39,14 @@ r.post("/", async (c) => {
   const room = await one<{ id: string; name: string }>(c.env.DB, "SELECT id, name FROM locations WHERE id = ? AND property_id = ? AND kind = 'room'", str(x.room_id, "room_id"), p.id);
   if (!room) throw new HttpError(400, "unknown room");
   const v = readCard(x, false);
+  const segment = x.segment === "b2b" ? "b2b" : "public"; // b2b = travel agent net rate
   if (v.priority === 0 && v.from_date) v.priority = 10; // a dated rate overrides the year-round one unless told otherwise
   checkDates(v.from_date, v.to_date);
   const rid = id("rc");
   const b = new Batch(c.env.DB, actor);
-  b.add("INSERT INTO rate_cards (id, property_id, room_id, name, rate_paise, from_date, to_date, priority) VALUES (?,?,?,?,?,?,?,?)", rid, p.id, room.id, v.name, v.rate_paise, v.from_date, v.to_date, v.priority);
-  b.audit("rate_card.create", "rate_card", rid, null, { room: room.name, ...v });
-  await tellOwner(b, actor, p.id, `added ${room.name} ${v.name} ${inr(v.rate_paise as number)}${v.from_date ? ` (${v.from_date} → ${v.to_date})` : " (year-round)"}`);
+  b.add("INSERT INTO rate_cards (id, property_id, room_id, name, rate_paise, from_date, to_date, priority, segment) VALUES (?,?,?,?,?,?,?,?,?)", rid, p.id, room.id, v.name, v.rate_paise, v.from_date, v.to_date, v.priority, segment);
+  b.audit("rate_card.create", "rate_card", rid, null, { room: room.name, segment, ...v });
+  await tellOwner(b, actor, p.id, `added ${room.name}${segment === "b2b" ? " B2B" : ""} ${v.name} ${inr(v.rate_paise as number)}${v.from_date ? ` (${v.from_date} → ${v.to_date})` : " (year-round)"}`);
   await b.run();
   return c.json({ id: rid }, 201);
 });
@@ -62,7 +63,7 @@ r.patch("/:id", async (c) => {
   b.audit("rate_card.update", "rate_card", cur.id, Object.fromEntries(Object.keys(v).map((k) => [k, cur[k]])), v);
   const parts = [v.rate_paise !== undefined && v.rate_paise !== cur.rate_paise ? `${inr(cur.rate_paise)} → ${inr(v.rate_paise as number)}` : null,
     ("from_date" in v || "to_date" in v) ? `dates ${v.from_date ?? cur.from_date ?? "—"} → ${v.to_date ?? cur.to_date ?? "—"}` : null].filter(Boolean).join(", ");
-  await tellOwner(b, actor, p.id, `changed ${cur.room_name} ${cur.name}${parts ? `: ${parts}` : ""}`);
+  await tellOwner(b, actor, p.id, `changed ${cur.room_name}${cur.segment === "b2b" ? " B2B" : ""} ${cur.name}${parts ? `: ${parts}` : ""}`);
   await b.run();
   return c.json({ ok: true });
 });
@@ -71,14 +72,14 @@ r.delete("/:id", async (c) => {
   const p = c.get("property"); const actor = c.get("actor");
   const cur = await one<any>(c.env.DB, "SELECT rc.*, l.name AS room_name FROM rate_cards rc JOIN locations l ON l.id = rc.room_id WHERE rc.id = ? AND rc.property_id = ?", c.req.param("id"), p.id);
   if (!cur) throw new HttpError(404, "rate not found");
-  if (!cur.from_date) {
-    const others = await one<{ n: number }>(c.env.DB, "SELECT COUNT(*) AS n FROM rate_cards WHERE property_id = ? AND room_id = ? AND from_date IS NULL AND id <> ?", p.id, cur.room_id, cur.id);
+  if (!cur.from_date && cur.segment !== "b2b") { // a B2B rate may go: agents then get the public rate
+    const others = await one<{ n: number }>(c.env.DB, "SELECT COUNT(*) AS n FROM rate_cards WHERE property_id = ? AND room_id = ? AND from_date IS NULL AND segment = 'public' AND id <> ?", p.id, cur.room_id, cur.id);
     if (!others?.n) throw new HttpError(409, `${cur.room_name} needs a year-round rate; edit it instead of removing it`);
   }
   const b = new Batch(c.env.DB, actor);
   b.add("DELETE FROM rate_cards WHERE id = ? AND property_id = ?", cur.id, p.id);
   b.audit("rate_card.delete", "rate_card", cur.id, { room: cur.room_name, name: cur.name, rate_paise: cur.rate_paise, from_date: cur.from_date, to_date: cur.to_date }, null);
-  await tellOwner(b, actor, p.id, `removed ${cur.room_name} ${cur.name} ${inr(cur.rate_paise)}`);
+  await tellOwner(b, actor, p.id, `removed ${cur.room_name}${cur.segment === "b2b" ? " B2B" : ""} ${cur.name} ${inr(cur.rate_paise)}`);
   await b.run();
   return c.json({ ok: true });
 });

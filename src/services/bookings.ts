@@ -23,6 +23,7 @@ export interface CreateBookingInput {
   adults?: number;
   children?: number;
   rooms: { roomId: string; nightlyRatePaise: number }[]; // ex-GST as sold
+  segment?: "public" | "b2b";                             // b2b = travel agent: checked against the agent rate
   leadId?: string | null;
   inboxItemId?: string | null;
   salespersonId?: string | null;
@@ -85,11 +86,21 @@ export async function conflicts(db: D1Database, propertyId: string, roomIds: str
   });
 }
 
+/**
+ * The rate that applies to a room on a night: public cards, or for a travel agent the B2B card, falling back to the
+ * public rate for a room that has no agent rate on that night.
+ */
+export async function rateCardsFor(db: D1Database, propertyId: string, segment: "public" | "b2b" = "public") {
+  const rows = await all<RateCardRow & { segment: string }>(db, "SELECT room_id, rate_paise, from_date, to_date, priority, segment FROM rate_cards WHERE property_id = ?", propertyId);
+  const pub = rows.filter((r) => r.segment !== "b2b"), b2b = rows.filter((r) => r.segment === "b2b");
+  return (roomId: string, night: string) => (segment === "b2b" ? tariffFor(b2b, roomId, night) : null) ?? tariffFor(pub, roomId, night);
+}
+
 type Line = { roomId: string; nights: number; nightlyRatePaise: number; tariffRatePaise: number | null; gstRateBp: number; roomTotalPaise: number; gstPaise: number; rateVsTariff: RateVsTariff };
 
 /** Price a stay: one booking_rooms line per (room, GST slab), GST computed night by night from the price charged. */
-export async function priceStay(db: D1Database, property: PropertyRow, roomsIn: { roomId: string; nightlyRatePaise: number }[], checkIn: string, checkOut: string) {
-  const cards = await all<RateCardRow>(db, "SELECT room_id, rate_paise, from_date, to_date, priority FROM rate_cards WHERE property_id = ?", property.id);
+export async function priceStay(db: D1Database, property: PropertyRow, roomsIn: { roomId: string; nightlyRatePaise: number }[], checkIn: string, checkOut: string, segment: "public" | "b2b" = "public") {
+  const cards = await rateCardsFor(db, property.id, segment);
   const policy = gstPolicy(property);
   const stayNights = nightsOf(checkIn, checkOut);
   const lines: Line[] = [];
@@ -97,7 +108,7 @@ export async function priceStay(db: D1Database, property: PropertyRow, roomsIn: 
     if (!Number.isInteger(r.nightlyRatePaise) || r.nightlyRatePaise < 0) throw new HttpError(400, "nightly rate must be a non-negative integer (paise)");
     const groups = new Map<string, Line>();
     for (const night of stayNights) {
-      const tariff = tariffFor(cards, r.roomId, night);
+      const tariff = cards(r.roomId, night);
       const cmp = compareToTariff(r.nightlyRatePaise, tariff);
       const nl = computeRoomLine(policy, { roomId: r.roomId, nights: 1, nightlyRatePaise: r.nightlyRatePaise, declaredTariffPaise: tariff ?? r.nightlyRatePaise });
       const key = `${nl.gstRateBp}:${cmp}`;
@@ -156,7 +167,8 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
   const comp = !!input.complimentary;
   input.rooms = compRooms(input.rooms, comp, input.compReason, channel.collection_type);
   const compReason = comp ? (input.compReason ?? "").trim() : null;
-  const { lines, roomTotal, gst, worst, stayNights } = await priceStay(db, property, input.rooms, input.checkIn, input.checkOut);
+  const segment = input.segment === "b2b" ? "b2b" : "public";
+  const { lines, roomTotal, gst, worst, stayNights } = await priceStay(db, property, input.rooms, input.checkIn, input.checkOut, segment);
 
   const isOta = input.isOta ?? channel.collection_type !== "direct";
   const decision = decideApproval({ autoApproveOnTariff: property.auto_approve_on_tariff === 1, autoApproveMaxRooms: property.auto_approve_max_rooms }, lines, { isOta });
@@ -170,12 +182,11 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
   const status = auto ? "approved" : "provisional";
   b.add(
     `INSERT INTO bookings (id, property_id, guest_id, channel_id, external_ref, status, check_in, check_out, nights, adults, children,
-       room_total_paise, gst_paise, gross_paise, rate_vs_tariff, approval_mode, approved_by, approved_at, salesperson_id, lead_id, inbox_item_id, books_date, notes, created_by, complimentary, comp_reason)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       room_total_paise, gst_paise, gross_paise, rate_vs_tariff, approval_mode, approved_by, approved_at, salesperson_id, lead_id, inbox_item_id, books_date, notes, created_by, complimentary, comp_reason, segment)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     bid, property.id, guestId, channel.id, input.externalRef ?? null, status, input.checkIn, input.checkOut, nights, input.adults ?? 2, input.children ?? 0,
     roomTotal, gst, roomTotal + gst, worst, auto ? "auto_on_tariff" : "manual", auto ? (actor?.id ?? null) : null, auto ? now : null,
-    input.salespersonId ?? actor?.id ?? null, input.leadId ?? null, input.inboxItemId ?? null, input.checkOut, input.notes ?? null, actor?.id ?? null, comp ? 1 : 0, compReason,
-  );
+    input.salespersonId ?? actor?.id ?? null, input.leadId ?? null, input.inboxItemId ?? null, input.checkOut, input.notes ?? null, actor?.id ?? null, comp ? 1 : 0, compReason, segment);
   for (const l of lines) {
     b.add("INSERT INTO booking_rooms (id, booking_id, room_id, nightly_rate_paise, tariff_rate_paise, gst_rate_bp, nights, room_total_paise, gst_paise) VALUES (?,?,?,?,?,?,?,?,?)",
       id("brm"), bid, l.roomId, l.nightlyRatePaise, l.tariffRatePaise, l.gstRateBp, l.nights, l.roomTotalPaise, l.gstPaise);
@@ -205,7 +216,7 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
 }
 
 export interface BookingRow {
-  id: string; property_id: string; guest_id: string; channel_id: string; external_ref: string | null; status: string;
+  id: string; property_id: string; guest_id: string; channel_id: string; external_ref: string | null; status: string; segment?: string;
   check_in: string; check_out: string; nights: number; adults: number; children: number;
   room_total_paise: number; gst_paise: number; gross_paise: number; rate_vs_tariff: string; approval_mode: string | null;
   approved_by: string | null; approved_at: string | null; salesperson_id: string | null; lead_id: string | null; inbox_item_id: string | null; complimentary: number; comp_reason: string | null;
@@ -367,7 +378,7 @@ export async function amendBooking(db: D1Database, actor: Actor, property: Prope
   const comp = input.complimentary ?? bk.complimentary === 1;
   const compReason = comp ? ((input.compReason ?? bk.comp_reason ?? "").trim() || null) : null;
   const pricedRooms = compRooms(roomsIn, comp, compReason, channel.collection_type);
-  const { lines, roomTotal, gst, worst, stayNights } = await priceStay(db, property, pricedRooms, checkIn, checkOut);
+  const { lines, roomTotal, gst, worst, stayNights } = await priceStay(db, property, pricedRooms, checkIn, checkOut, bk.segment === "b2b" ? "b2b" : "public");
   const gross = roomTotal + gst;
   if (gross !== bk.gross_paise) {
     const inv = await one(db, "SELECT id, number FROM invoices WHERE booking_id = ? AND status = 'issued'", bk.id);

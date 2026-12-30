@@ -2,9 +2,9 @@ import { newRouter, requireCap, body, str, optStr, int, date, oneOf, paise } fro
 import { Batch, HttpError, all, one, id } from "../db";
 import { addHours, nightsOf, nowIso } from "../domain/dates";
 import { FREE_CANCEL_DAYS } from "../services/refunds";
+import { rateCardsFor } from "../services/bookings";
 import { computeRoomLine } from "../domain/gst";
 import { normalisePhone } from "../domain/ids";
-import { tariffFor, type RateCardRow } from "../domain/tariff";
 import { conflicts, createBooking, gstPolicy } from "../services/bookings";
 import { notifyRole } from "../services/notify";
 
@@ -82,10 +82,10 @@ r.post("/", async (c) => {
   if (!guestId) { guestId = id("gst"); b.add("INSERT INTO guests (id, property_id, name, phone, email) VALUES (?,?,?,?,?)", guestId, p.id, name, phone, optStr(x.email, "email")); }
   const lid = id("led");
   const assigned = optStr(x.assigned_to, "assigned_to") ?? (actor.role === "sales" ? actor.id : null);
-  b.add(`INSERT INTO leads (id, property_id, guest_id, source, status, check_in, check_out, rooms_wanted, adults, children, notes, assigned_to, external_ref, campaign)
-         VALUES (?,?,?,?,'new',?,?,?,?,?,?,?,?,?)`,
+  b.add(`INSERT INTO leads (id, property_id, guest_id, source, status, check_in, check_out, rooms_wanted, adults, children, notes, assigned_to, external_ref, campaign, is_b2b)
+         VALUES (?,?,?,?,'new',?,?,?,?,?,?,?,?,?,?)`,
     lid, p.id, guestId, source, optStr(x.check_in, "check_in"), optStr(x.check_out, "check_out"), int(x.rooms_wanted ?? 1, "rooms_wanted", { min: 1 }),
-    int(x.adults ?? 2, "adults", { min: 1 }), int(x.children ?? 0, "children", { min: 0, optional: true }), optStr(x.notes, "notes"), assigned, optStr(x.external_ref, "external_ref"), optStr(x.campaign, "campaign"));
+    int(x.adults ?? 2, "adults", { min: 1 }), int(x.children ?? 0, "children", { min: 0, optional: true }), optStr(x.notes, "notes"), assigned, optStr(x.external_ref, "external_ref"), optStr(x.campaign, "campaign"), x.is_b2b ? 1 : 0);
   b.audit("lead.create", "lead", lid, null, { source, name, phone });
   await b.run();
   return c.json({ id: lid, guest_id: guestId }, 201);
@@ -175,7 +175,8 @@ r.post("/:id/quote", async (c) => {
     if (v === null || v === undefined || v === "") continue;
     overrides[k] = int(v, `rates[${k}]`, { min: 100 });
   }
-  const cards = await all<RateCardRow>(c.env.DB, "SELECT room_id, rate_paise, from_date, to_date, priority FROM rate_cards WHERE property_id = ?", p.id);
+  const b2b = l.is_b2b === 1;
+  const rateOf = await rateCardsFor(c.env.DB, p.id, b2b ? "b2b" : "public");
   const rooms = await all<{ id: string; name: string }>(c.env.DB, `SELECT id, name FROM locations WHERE property_id = ? AND kind = 'room' AND id IN (${roomIds.map(() => "?").join(",")})`, p.id, ...roomIds);
   if (rooms.length !== roomIds.length) throw new HttpError(400, "unknown room");
   const taken = await conflicts(c.env.DB, p.id, roomIds, checkIn, checkOut, { ignoreLeadId: l.id });
@@ -184,7 +185,7 @@ r.post("/:id/quote", async (c) => {
     let roomTotal = 0, gst = 0, onTariff = true, below = false; const nights = nightsOf(checkIn, checkOut);
     let rate: number | null = null; let card: number | null = null;
     for (const n of nights) {
-      const tariff = tariffFor(cards, room.id, n);
+      const tariff = rateOf(room.id, n);
       const sold = overrides[room.id] ?? tariff;
       if (sold === null || sold === undefined) throw new HttpError(400, `no tariff for ${room.name} on ${n}; pass rates[${room.id}]`);
       if (tariff !== null && Math.abs(sold - tariff) > 100) onTariff = false;
@@ -200,7 +201,7 @@ r.post("/:id/quote", async (c) => {
   if (belowRate && !reason) throw new HttpError(400, "reason (why this price is below the room rate) is required");
   const total = lines.reduce((a, q) => a + q.room_total_paise + q.gst_paise, 0);
   const expires = addHours(nowIso(), p.quote_valid_hours);
-  const quote = { check_in: checkIn, check_out: checkOut, lines, room_total_paise: lines.reduce((a, q) => a + q.room_total_paise, 0), gst_paise: lines.reduce((a, q) => a + q.gst_paise, 0), total_paise: total, gst_applicable: !!p.gstin, on_tariff: lines.every((q) => q.on_tariff), below_rate: belowRate, reason, quoted_by: c.get("actor").name, availability_conflicts: taken };
+  const quote = { check_in: checkIn, check_out: checkOut, lines, room_total_paise: lines.reduce((a, q) => a + q.room_total_paise, 0), gst_paise: lines.reduce((a, q) => a + q.gst_paise, 0), total_paise: total, segment: b2b ? "b2b" : "public", gst_applicable: !!p.gstin, on_tariff: lines.every((q) => q.on_tariff), below_rate: belowRate, reason, quoted_by: c.get("actor").name, availability_conflicts: taken };
   const b = new Batch(c.env.DB, c.get("actor"));
   b.add("UPDATE leads SET status = 'quoted', check_in = ?, check_out = ?, rooms_wanted = ?, quote_json = ?, quote_total_paise = ?, quote_expires_at = ?, first_response_at = COALESCE(first_response_at, ?), updated_at = ? WHERE id = ?",
     checkIn, checkOut, roomIds.length, JSON.stringify(quote), total, expires, nowIso(), nowIso(), l.id);
@@ -217,7 +218,7 @@ r.post("/:id/quote", async (c) => {
   const waText = [
     `Hi ${guestFirst},`,
     `Greetings from ${p.name}!`,
-    `Please find below the room rates for your requested dates.`,
+    b2b ? `Please find below our B2B net rates for your requested dates.` : `Please find below the room rates for your requested dates.`,
     ``,
     `📅 Check-in: ${fmtD(checkIn)}`,
     `📅 Check-out: ${fmtD(checkOut)} (${nightsN} night${nightsN === 1 ? "" : "s"})`,
@@ -227,6 +228,7 @@ r.post("/:id/quote", async (c) => {
     ``,
     `✔ Kerala breakfast included`,
     `✔ Free cancellation up to ${FREE_CANCEL_DAYS} days before arrival`,
+    ...(b2b ? [`✔ Net rates for travel partners; please do not share with guests`] : []),
     ``,
     `This quote is valid for ${p.quote_valid_hours} hours. Reply "Confirm" and we will hold the rooms for you.`,
     ``,
@@ -269,7 +271,7 @@ r.post("/:id/won", async (c) => {
     channelCode: "direct",
     checkIn: q.check_in, checkOut: q.check_out, adults: l.adults, children: l.children,
     rooms: q.lines.map((ln: any) => ({ roomId: ln.room_id, nightlyRatePaise: ln.nightly_rate_paise })),
-    leadId: l.id, salespersonId: l.assigned_to, notes: optStr(x.notes, "notes") ?? (q.reason ? `Quoted ${q.below_rate ? "below rate" : "special price"} by ${q.quoted_by ?? "sales"}: ${q.reason}` : null), isOta: false,
+    leadId: l.id, salespersonId: l.assigned_to, segment: (q.segment ?? (l.is_b2b ? "b2b" : "public")) === "b2b" ? "b2b" : "public", notes: optStr(x.notes, "notes") ?? (q.reason ? `Quoted ${q.below_rate ? "below rate" : "special price"} by ${q.quoted_by ?? "sales"}: ${q.reason}` : null), isOta: false,
   });
   return c.json({ booking: result }, 201);
 });
@@ -334,6 +336,7 @@ r.patch("/:id", async (c) => {
   if (x.check_in !== undefined) after.check_in = optStr(x.check_in, "check_in");
   if (x.check_out !== undefined) after.check_out = optStr(x.check_out, "check_out");
   if (x.rooms_wanted !== undefined) after.rooms_wanted = int(x.rooms_wanted, "rooms_wanted", { min: 1 });
+  if (x.is_b2b !== undefined) after.is_b2b = x.is_b2b ? 1 : 0; // travel agent: quoted at B2B net rates (re-quote after changing)
   if (!Object.keys(after).length) throw new HttpError(400, "nothing to update");
   const sets = Object.keys(after).map((k) => `${k} = ?`).join(", ");
   b.add(`UPDATE leads SET ${sets}, updated_at = ? WHERE id = ?`, ...Object.values(after), nowIso(), l.id);

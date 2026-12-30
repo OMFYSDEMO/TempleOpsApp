@@ -17,7 +17,7 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
   const [quoteRooms, setQuoteRooms] = useState<Record<string, string[]>>({});
   const [quoteRates, setQuoteRates] = useState<Record<string, Record<string, string>>>({});
   const [quoteReason, setQuoteReason] = useState<Record<string, string>>({});
-  const cardRate = (roomId: string, night: string) => { let best: any = null; for (const c of refs.rate_cards) { if (c.room_id !== roomId) continue; if (c.from_date && night < c.from_date) continue; if (c.to_date && night > c.to_date) continue; if (!best || c.priority > best.priority) best = c; } return best?.rate_paise ?? null; };
+  const cardRate = (roomId: string, night: string, b2b?: boolean | number) => pickRate(refs.rate_cards, roomId, night, !!b2b);
   const create = () => run(async () => { await post("/leads", newLead); setShowNew(false); setNewLead({ ...newLead, name: "", phone: "" }); await q.reload(); }, "Lead captured");
   const act = (id: string, verb: string, body?: unknown, msg?: string) => run(async () => { const r = await post(`/leads/${id}/${verb}`, body); await q.reload(); return r; }, msg);
   return <>
@@ -33,14 +33,15 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
       <div className="grid two"><Field label="Name"><input value={newLead.name} onChange={(e: any) => setNewLead({ ...newLead, name: e.currentTarget.value })} /></Field><Field label="Phone"><input inputMode="tel" value={newLead.phone} onChange={(e: any) => setNewLead({ ...newLead, phone: e.currentTarget.value })} /></Field>
       <Field label="Check-in"><input type="date" value={newLead.check_in} onChange={(e: any) => setNewLead({ ...newLead, check_in: e.currentTarget.value })} /></Field><Field label="Check-out"><input type="date" value={newLead.check_out} onChange={(e: any) => setNewLead({ ...newLead, check_out: e.currentTarget.value })} /></Field>
       <Field label="Rooms"><input type="number" min="1" value={newLead.rooms_wanted} onChange={(e: any) => setNewLead({ ...newLead, rooms_wanted: Number(e.currentTarget.value) })} /></Field><Field label="Adults"><input type="number" min="1" value={newLead.adults} onChange={(e: any) => setNewLead({ ...newLead, adults: Number(e.currentTarget.value) })} /></Field>
-      <Field label="Campaign (optional)" hint="the ad or promotion the guest mentioned; same name as on the marketing bill"><input value={newLead.campaign ?? ""} onChange={(e: any) => setNewLead({ ...newLead, campaign: e.currentTarget.value })} /></Field></div>
+      <Field label="Campaign (optional)" hint="the ad or promotion the guest mentioned; same name as on the marketing bill"><input value={newLead.campaign ?? ""} onChange={(e: any) => setNewLead({ ...newLead, campaign: e.currentTarget.value })} /></Field>
+      <label className="nowrap" style={{ gridColumn: "1 / -1" }}><input type="checkbox" checked={!!newLead.is_b2b} onChange={(e: any) => setNewLead({ ...newLead, is_b2b: e.currentTarget.checked })} /> Travel agent (B2B): quote at agent net rates</label></div>
       <div className="actions end"><Btn onClick={() => setShowNew(false)}>Cancel</Btn><Btn kind="primary" onClick={create}>Save lead</Btn></div></Card>}
     {!q.data ? <Loading error={q.error} /> : q.data.leads.length === 0 ? <Empty>{term ? `No lead matches "${term}".` : `No leads${filter ? ` in ${filter}` : " open"}.`}</Empty> : q.data.leads.map((l: any) => {
       const quote = l.quote_json ? JSON.parse(l.quote_json) : null;
       const fuDue = l.follow_up_at && !["won", "lost"].includes(l.status) && Date.parse(l.follow_up_at) <= Date.now();
       const overdue = (l.status === "new" && Date.now() - new Date(l.created_at.replace(" ", "T") + "Z").getTime() > 15 * 60000) || (fuDue && Date.now() - Date.parse(l.follow_up_at) > 2 * 3_600_000);
       const sel = quoteRooms[l.id] ?? [];
-      return <Card key={l.id} tone={overdue ? "bad" : fuDue ? "amb" : undefined} title={<>{l.source} · {l.guest_name} <Status s={l.status} />{l.campaign && <span className="roomchips"> <i>{l.campaign}</i></span>}</>} sub={<>age {ago(l.created_at)} · {l.assigned_name ?? "unassigned"}{overdue ? " · overdue" : ""} · {l.past_stays ? `${l.past_stays} past stay(s)` : "new guest (no stays yet)"}</>}>
+      return <Card key={l.id} tone={overdue ? "bad" : fuDue ? "amb" : undefined} title={<>{l.source} · {l.guest_name} <Status s={l.status} />{l.is_b2b ? <span className="roomchips"> <i>B2B agent</i></span> : null}{l.campaign && <span className="roomchips"> <i>{l.campaign}</i></span>}</>} sub={<>age {ago(l.created_at)} · {l.assigned_name ?? "unassigned"}{overdue ? " · overdue" : ""} · {l.past_stays ? `${l.past_stays} past stay(s)` : "new guest (no stays yet)"}</>}>
         <div className="muted">{l.check_in ? `${fmtDate(l.check_in)} → ${fmtDate(l.check_out)}` : "dates not set"} · {l.rooms_wanted} room(s) · {l.adults} adults{l.guest_phone ? ` · +${l.guest_phone}` : ""}</div>
         {l.notes && <div className="muted" style={{ whiteSpace: "pre-wrap", marginTop: "4px" }}>{l.notes}</div>}
         {!["won", "lost"].includes(l.status) && <FollowUp l={l} due={!!fuDue} onDone={q.reload} />}
@@ -48,13 +49,14 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
         {l.status === "hold" && <div className="muted">Hold expires {new Date(l.hold_expires_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} · rooms blocked in inventory</div>}
         {l.status === "lost" && <div className="muted">Lost · reason: {l.lost_reason}</div>}
         {["new", "contacted", "quoted"].includes(l.status) && l.check_in && <div style={{ marginTop: "8px" }}><div className="sub">Quote rooms</div><div className="chips">{rooms.map((r) => <button type="button" key={r.id} className={`chip ${sel.includes(r.id) ? "on" : ""}`} onClick={() => setQuoteRooms({ ...quoteRooms, [l.id]: sel.includes(r.id) ? sel.filter((x) => x !== r.id) : [...sel, r.id] })}>{r.name}</button>)}</div>
-          {sel.length > 0 && <div className="grid two" style={{ marginTop: "6px" }}>{sel.map((rid) => { const card = cardRate(rid, l.check_in); const v = quoteRates[l.id]?.[rid] ?? ""; const low = v !== "" && card !== null && Math.round(Number(v) * 100) < card - 100;
+          {sel.length > 0 && <div className="grid two" style={{ marginTop: "6px" }}>{sel.map((rid) => { const card = cardRate(rid, l.check_in, l.is_b2b); const v = quoteRates[l.id]?.[rid] ?? ""; const low = v !== "" && card !== null && Math.round(Number(v) * 100) < card - 100;
             return <Field key={rid} label={`${rooms.find((r) => r.id === rid)?.name} · rate/night ex-GST (₹)`} hint={card !== null ? `room rate ₹${(card / 100).toLocaleString("en-IN")}${low ? ` · ${Math.round((1 - Math.round(Number(v) * 100) / card) * 100)}% below, needs a reason` : " · leave empty to quote the room rate"}` : "no room rate for these dates: enter a price"}>
               <input inputMode="decimal" placeholder={card !== null ? String(card / 100) : ""} value={v} onInput={(e: any) => setQuoteRates({ ...quoteRates, [l.id]: { ...(quoteRates[l.id] ?? {}), [rid]: e.currentTarget.value } })} /></Field>; })}
-            {sel.some((rid) => { const v = quoteRates[l.id]?.[rid]; const card = cardRate(rid, l.check_in); return v && card !== null && Math.round(Number(v) * 100) < card - 100; }) && <Field label="Reason for the lower price" hint="e.g. repeat guest, 4-night stay, matching Booking.com price · Trupti is told at once"><input value={quoteReason[l.id] ?? ""} onInput={(e: any) => setQuoteReason({ ...quoteReason, [l.id]: e.currentTarget.value })} /></Field>}
+            {sel.some((rid) => { const v = quoteRates[l.id]?.[rid]; const card = cardRate(rid, l.check_in, l.is_b2b); return v && card !== null && Math.round(Number(v) * 100) < card - 100; }) && <Field label="Reason for the lower price" hint="e.g. repeat guest, 4-night stay, matching Booking.com price · Trupti is told at once"><input value={quoteReason[l.id] ?? ""} onInput={(e: any) => setQuoteReason({ ...quoteReason, [l.id]: e.currentTarget.value })} /></Field>}
           </div>}</div>}
         <div className="actions end">
           {l.status === "new" && <Btn onClick={() => act(l.id, "contacted", undefined, "Marked contacted")}>Mark contacted</Btn>}
+          {!["won", "lost"].includes(l.status) && <Btn small kind="ghost" onClick={() => run(async () => { await patch(`/leads/${l.id}`, { is_b2b: !l.is_b2b }); await q.reload(); }, l.is_b2b ? "Guest rates · quote again" : "Travel agent · B2B rates · quote again")}>{l.is_b2b ? "Not an agent" : "Travel agent (B2B)"}</Btn>}
           {["new", "contacted", "quoted"].includes(l.status) && <Btn kind="primary" disabled={!l.check_in || sel.length === 0} onClick={async () => { const rates = Object.fromEntries(sel.map((rid) => [rid, quoteRates[l.id]?.[rid] ? Math.round(Number(quoteRates[l.id][rid]) * 100) : null])); const r: any = await act(l.id, "quote", { room_ids: sel, rates, reason: quoteReason[l.id] || null }, "Quote composed"); if (r?.whatsapp_url) window.open(r.whatsapp_url, "_blank"); }}>Quote → WhatsApp</Btn>}
           {l.status === "quoted" && <Btn onClick={() => act(l.id, "hold", undefined, "Rooms held 48 h")}>Hold 48 h</Btn>}
           {["quoted", "hold"].includes(l.status) && <Btn kind="gold" onClick={() => act(l.id, "won", {}, "Won → booking created")}>Won → booking</Btn>}
@@ -77,6 +79,12 @@ function IgnoredNumbers() {
     {!q.data ? (open ? <Loading /> : null) : q.data.ignored.length === 0 ? <div className="muted">None. Use "Not an enquiry" on a lead from staff, a supplier or an agency.</div> :
       q.data.ignored.map((g: any) => <div className="actions" key={g.id} style={{ marginTop: "4px" }}><span>{g.name} · +{g.phone}</span><span className="muted">{g.by_name ? `by ${g.by_name}` : ""}</span><span className="spacer" /><Btn small onClick={() => run(async () => { await post(`/leads/ignored/${g.id}/undo`, {}); await q.reload(); }, "Number will create leads again")}>Undo</Btn></div>)}
   </details>;
+}
+
+/** The room rate on a night: public cards, or for a travel agent the B2B card (falling back to the public rate). */
+export function pickRate(cards: any[], roomId: string, night: string, b2b: boolean): number | null {
+  const best = (seg: string) => { let r: any = null; for (const c of cards) { if (c.room_id !== roomId || (c.segment ?? "public") !== seg) continue; if (c.from_date && night < c.from_date) continue; if (c.to_date && night > c.to_date) continue; if (!r || c.priority > r.priority) r = c; } return r?.rate_paise ?? null; };
+  return (b2b ? best("b2b") : null) ?? best("public");
 }
 
 const fmtWhen = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -289,7 +297,7 @@ export function Reservations({ me, refs }: { me: Me; refs: Ref }) {
   const [onlyMine, setOnlyMine] = useState(false);
   const staah = useLoad(() => get("/bookings/staah-closeouts"), []);
   const detail = useLoad(() => open ? get(`/bookings/${open}`) : Promise.resolve(null), [open]);
-  const tariffFor = (roomId: string, night: string) => { let best: any = null; for (const c of refs.rate_cards) { if (c.room_id !== roomId) continue; if (c.from_date && night < c.from_date) continue; if (c.to_date && night > c.to_date) continue; if (!best || c.priority > best.priority) best = c; } return best?.rate_paise ?? null; };
+  const tariffFor = (roomId: string, night: string) => pickRate(refs.rate_cards, roomId, night, false);
   const av = useHolders(f.check_in, f.check_out);
   const totals = stayTotals(me, f.complimentary ? zeroed(f.rooms) : f.rooms, f.check_in, f.check_out, tariffFor);
   const channel = refs.channels.find((c) => c.code === f.channel_code);

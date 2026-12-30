@@ -27,7 +27,7 @@ r.get("/ref", async (c) => {
     all(c.env.DB, "SELECT id, code, name, collection_type, commission_bp, commission_gst_bp, commission_rcm_bp, payment_fee_bp, tcs_bp, tds_bp FROM channels WHERE property_id = ? AND active = 1", p.id),
     all(c.env.DB, "SELECT id, kind, name, holder_role, is_default, account_no FROM money_accounts WHERE property_id = ? AND active = 1 ORDER BY kind, is_default DESC, name", p.id),
     all(c.env.DB, "SELECT id, name, role FROM users WHERE property_id = ? AND active = 1", p.id),
-    all(c.env.DB, "SELECT id, room_id, name, rate_paise, from_date, to_date, priority FROM rate_cards WHERE property_id = ? ORDER BY room_id, priority", p.id),
+    all(c.env.DB, "SELECT id, room_id, name, rate_paise, from_date, to_date, priority, segment FROM rate_cards WHERE property_id = ? ORDER BY room_id, priority", p.id),
     all(c.env.DB, "SELECT id, location_id, name, sort FROM equipment WHERE property_id = ? AND active = 1 ORDER BY sort, name", p.id),
   ]);
   // The front desk and sales get account names (to say where a UPI landed) but no account numbers, and no OTA commercial terms.
