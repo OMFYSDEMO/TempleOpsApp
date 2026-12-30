@@ -58,12 +58,25 @@ export function Leads({ me, refs }: { me: Me; refs: Ref }) {
           {["new", "contacted", "quoted"].includes(l.status) && <Btn kind="primary" disabled={!l.check_in || sel.length === 0} onClick={async () => { const rates = Object.fromEntries(sel.map((rid) => [rid, quoteRates[l.id]?.[rid] ? Math.round(Number(quoteRates[l.id][rid]) * 100) : null])); const r: any = await act(l.id, "quote", { room_ids: sel, rates, reason: quoteReason[l.id] || null }, "Quote composed"); if (r?.whatsapp_url) window.open(r.whatsapp_url, "_blank"); }}>Quote → WhatsApp</Btn>}
           {l.status === "quoted" && <Btn onClick={() => act(l.id, "hold", undefined, "Rooms held 48 h")}>Hold 48 h</Btn>}
           {["quoted", "hold"].includes(l.status) && <Btn kind="gold" onClick={() => act(l.id, "won", {}, "Won → booking created")}>Won → booking</Btn>}
+          {!["won", "lost"].includes(l.status) && <Btn small kind="ghost" onClick={async () => { if (await askConfirm(`${l.guest_name ?? "This contact"}: not a guest enquiry?`, "For staff, suppliers or agencies. The card is removed and WhatsApp messages from this number will no longer create leads. You can undo it under Ignored numbers.", { ok: "Not an enquiry", danger: true })) act(l.id, "not-enquiry", {}, "Removed · number ignored"); }}>Not an enquiry</Btn>}
           {!["won", "lost"].includes(l.status) && <details><summary>Lost…</summary><div className="chips">{LOST.map(([v, lab]) => <button type="button" className="chip bad" key={v} onClick={() => act(l.id, "lost", { reason: v }, "Marked lost")}>{lab}</button>)}</div></details>}
         </div>
       </Card>;
     })}
+    <IgnoredNumbers />
     <Card title="Funnel · measured from the books" sub="conversion and revenue per source, not call counts">{!funnel.data ? <Loading /> : funnel.data.funnel.length === 0 ? <Empty>No leads yet.</Empty> : <ScrollX><table className="t"><thead><tr><th>Source</th><th className="num">Leads</th><th className="num">Open</th><th className="num">Won</th><th className="num">Lost</th><th className="num">Revenue</th></tr></thead><tbody>{funnel.data.funnel.map((f: any) => <tr key={f.source}><td>{f.source}</td><td className="num">{f.leads}</td><td className="num">{f.open}</td><td className="num">{f.won}</td><td className="num">{f.lost}</td><td className="num">{inr(f.revenue_paise)}</td></tr>)}</tbody></table></ScrollX>}</Card>
   </>;
+}
+
+/** Numbers marked "not an enquiry" (staff, suppliers): WhatsApp messages from them create no leads. */
+function IgnoredNumbers() {
+  const [open, setOpen] = useState(false);
+  const q = useLoad(() => (open ? get("/leads/ignored") : Promise.resolve(null)), [open]);
+  return <details style={{ margin: "10px 0" }} onToggle={(e: any) => setOpen(e.currentTarget.open)}>
+    <summary className="sub">Ignored numbers (not enquiries)</summary>
+    {!q.data ? (open ? <Loading /> : null) : q.data.ignored.length === 0 ? <div className="muted">None. Use "Not an enquiry" on a lead from staff, a supplier or an agency.</div> :
+      q.data.ignored.map((g: any) => <div className="actions" key={g.id} style={{ marginTop: "4px" }}><span>{g.name} · +{g.phone}</span><span className="muted">{g.by_name ? `by ${g.by_name}` : ""}</span><span className="spacer" /><Btn small onClick={() => run(async () => { await post(`/leads/ignored/${g.id}/undo`, {}); await q.reload(); }, "Number will create leads again")}>Undo</Btn></div>)}
+  </details>;
 }
 
 const fmtWhen = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });

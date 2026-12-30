@@ -65,4 +65,32 @@ describe("WhatsApp enquiries", () => {
     const [lead] = await leadsFor("9800000104");
     expect(lead).toMatchObject({ source: "whatsapp", name: "Plain Format" });
   });
+
+  it("'Not an enquiry' removes the card and the number creates no more leads, until undone", async () => {
+    await post(inbound("919800000106", "Supplier Ravi", "wamid.S1", "Vegetables delivered"));
+    const [lead] = await leadsFor("9800000106");
+    expect(lead).toBeTruthy();
+    const r = await ok("prachi", "POST", `/api/leads/${lead.id}/not-enquiry`, {});
+    expect(r.number_ignored).toBe(true);
+    expect(await leadsFor("9800000106")).toHaveLength(0);
+    await post(inbound("919800000106", "Supplier Ravi", "wamid.S2", "Bill attached"));
+    expect(await leadsFor("9800000106")).toHaveLength(0);
+    const ign = await ok("prachi", "GET", "/api/leads/ignored");
+    const g = ign.ignored.find((x: any) => x.phone.endsWith("9800000106"));
+    expect(g).toBeTruthy();
+    await ok("prachi", "POST", `/api/leads/ignored/${g.id}/undo`, {});
+    await post(inbound("919800000106", "Supplier Ravi", "wamid.S3", "Actually I want to book a room"));
+    expect(await leadsFor("9800000106")).toHaveLength(1);
+  });
+
+  it("the quote message greets the guest and lists dates, rooms, total, breakfast and cancellation", async () => {
+    const room = (await sql("SELECT id FROM locations WHERE kind = 'room' ORDER BY id LIMIT 1"))[0].id;
+    const lead = await ok("prachi", "POST", "/api/leads", { name: "Riya Nair", phone: "9500000777", source: "whatsapp", check_in: "2027-04-15", check_out: "2027-04-17" });
+    const q = await ok("prachi", "POST", `/api/leads/${lead.id}/quote`, { room_ids: [room] });
+    expect(q.whatsapp_text).toMatch(/^Hi Riya,\nGreetings from .+!\nPlease find below the room rates for your requested dates\./);
+    expect(q.whatsapp_text).toContain("(2 nights)");
+    expect(q.whatsapp_text).toContain("breakfast included");
+    expect(q.whatsapp_text).toContain("Free cancellation up to 7 days");
+    expect(q.whatsapp_text).toContain("Warm regards,");
+  });
 });

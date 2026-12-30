@@ -1,6 +1,7 @@
 import { newRouter, requireCap, body, str, optStr, int, date, oneOf, paise } from "../app";
 import { Batch, HttpError, all, one, id } from "../db";
 import { addHours, nightsOf, nowIso } from "../domain/dates";
+import { FREE_CANCEL_DAYS } from "../services/refunds";
 import { computeRoomLine } from "../domain/gst";
 import { normalisePhone } from "../domain/ids";
 import { tariffFor, type RateCardRow } from "../domain/tariff";
@@ -210,7 +211,29 @@ r.post("/:id/quote", async (c) => {
   }
   await b.run();
   const guestFirst = (l.guest_name as string).split(" ")[0];
-  const waText = `Hi ${guestFirst}, thank you for your enquiry at ${p.name}. ${lines.map((q) => `${q.room_name} × ${q.nights} night(s) @ ₹${(q.nightly_rate_paise! / 100).toLocaleString("en-IN")}`).join(", ")}. Total ₹${(total / 100).toLocaleString("en-IN")}${p.gstin ? " incl. GST" : ""}, valid ${p.quote_valid_hours} h. Reply to confirm and we will hold the rooms.`;
+  const fmtD = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  const rs = (n: number) => `₹${(n / 100).toLocaleString("en-IN")}`;
+  const nightsN = lines[0]?.nights ?? 0;
+  const waText = [
+    `Hi ${guestFirst},`,
+    `Greetings from ${p.name}!`,
+    `Please find below the room rates for your requested dates.`,
+    ``,
+    `📅 Check-in: ${fmtD(checkIn)}`,
+    `📅 Check-out: ${fmtD(checkOut)} (${nightsN} night${nightsN === 1 ? "" : "s"})`,
+    ``,
+    ...lines.map((q) => `🛏 ${q.room_name} – ${rs(q.nightly_rate_paise!)} per night × ${q.nights} = ${rs(q.room_total_paise)}`),
+    ...(p.gstin ? [``, `Room total: ${rs(quote.room_total_paise)}`, `GST: ${rs(quote.gst_paise)}`, `*Total: ${rs(total)}* (incl. GST)`] : [``, `*Total: ${rs(total)}*`]),
+    ``,
+    `✔ Kerala breakfast included`,
+    `✔ Free cancellation up to ${FREE_CANCEL_DAYS} days before arrival`,
+    ``,
+    `This quote is valid for ${p.quote_valid_hours} hours. Reply "Confirm" and we will hold the rooms for you.`,
+    ``,
+    `Warm regards,`,
+    `${(c.get("actor").name as string).split(" ")[0]}`,
+    `${p.name}`,
+  ].join("\n");
   const wa = l.guest_phone ? `https://wa.me/${l.guest_phone}?text=${encodeURIComponent(waText)}` : null;
   return c.json({ quote, expires_at: expires, whatsapp_url: wa, whatsapp_text: waText });
 });
@@ -249,6 +272,43 @@ r.post("/:id/won", async (c) => {
     leadId: l.id, salespersonId: l.assigned_to, notes: optStr(x.notes, "notes") ?? (q.reason ? `Quoted ${q.below_rate ? "below rate" : "special price"} by ${q.quoted_by ?? "sales"}: ${q.reason}` : null), isOta: false,
   });
   return c.json({ booking: result }, 201);
+});
+
+/**
+ * Not an enquiry: a staff member, supplier or agency messaged the sales WhatsApp. The card is removed (it was never
+ * a guest enquiry, so it must not count in the funnel) and the number is ignored by the WhatsApp hook from now on.
+ * Undo from the ignored list brings the number back; it does not restore the removed card.
+ */
+r.post("/:id/not-enquiry", async (c) => {
+  const p = c.get("property"); const l = await loadLead(c.env.DB, p.id, c.req.param("id"));
+  if (l.status === "won" || await one(c.env.DB, "SELECT id FROM bookings WHERE lead_id = ? LIMIT 1", l.id)) throw new HttpError(409, "this lead became a booking: it is a real enquiry");
+  const actor = c.get("actor");
+  const b = new Batch(c.env.DB, actor);
+  b.add("DELETE FROM room_nights WHERE property_id = ? AND lead_id = ?", p.id, l.id);
+  b.add("DELETE FROM lead_activity WHERE lead_id = ?", l.id);
+  b.add("DELETE FROM notifications WHERE property_id = ? AND ref_id = ?", p.id, l.id);
+  b.add("DELETE FROM leads WHERE id = ?", l.id);
+  if (l.guest_phone) b.add("UPDATE guests SET not_enquiry_at = ?, not_enquiry_by = ? WHERE property_id = ? AND substr(phone, -10) = substr(?, -10)", nowIso(), actor.id, p.id, l.guest_phone);
+  b.audit("lead.not_enquiry", "lead", l.id, { status: l.status, source: l.source, name: l.guest_name, phone: l.guest_phone, notes: l.notes }, { removed: true, number_ignored: !!l.guest_phone });
+  await b.run();
+  return c.json({ ok: true, number_ignored: !!l.guest_phone });
+});
+
+/** Numbers marked "not an enquiry"; undo lets the number create leads again. */
+r.get("/ignored", async (c) => {
+  const p = c.get("property");
+  const rows = await all(c.env.DB, "SELECT g.id, g.name, g.phone, g.not_enquiry_at, u.name AS by_name FROM guests g LEFT JOIN users u ON u.id = g.not_enquiry_by WHERE g.property_id = ? AND g.not_enquiry_at IS NOT NULL ORDER BY g.not_enquiry_at DESC LIMIT 200", p.id);
+  return c.json({ ignored: rows });
+});
+r.post("/ignored/:guestId/undo", async (c) => {
+  const p = c.get("property");
+  const g = await one<{ id: string; phone: string | null; name: string }>(c.env.DB, "SELECT id, phone, name FROM guests WHERE id = ? AND property_id = ? AND not_enquiry_at IS NOT NULL", c.req.param("guestId"), p.id);
+  if (!g) throw new HttpError(404, "not on the ignored list");
+  const b = new Batch(c.env.DB, c.get("actor"));
+  b.add("UPDATE guests SET not_enquiry_at = NULL, not_enquiry_by = NULL WHERE property_id = ? AND (id = ? OR (? IS NOT NULL AND substr(phone, -10) = substr(?, -10)))", p.id, g.id, g.phone, g.phone);
+  b.audit("guest.not_enquiry_undo", "guest", g.id, { not_enquiry: true }, { not_enquiry: false, name: g.name });
+  await b.run();
+  return c.json({ ok: true });
 });
 
 r.post("/:id/lost", async (c) => {

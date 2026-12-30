@@ -342,6 +342,7 @@ r.post("/whatsapp", async (c) => {
     if (m.wamid && await one(c.env.DB, "SELECT id FROM hook_deliveries WHERE property_id = ? AND hook = 'whatsapp' AND note = ?", propertyId, `wamid:${m.wamid}`)) { results.push({ outcome: "duplicate", lead_id: null }); continue; }
     const phone = normalisePhone(m.phone);
     if (!phone) { await record("skipped:no phone", null); continue; }
+    if (await one(c.env.DB, "SELECT id FROM guests WHERE property_id = ? AND substr(phone, -10) = substr(?, -10) AND not_enquiry_at IS NOT NULL LIMIT 1", propertyId, phone)) { await record("skipped:not an enquiry", null); continue; }
     const text = m.text.trim().slice(0, 1000);
     const open = await one<{ id: string; status: string; first_response_at: string | null }>(c.env.DB,
       "SELECT l.id, l.status, l.first_response_at FROM leads l JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND substr(g.phone, -10) = substr(?, -10) AND l.status NOT IN ('won','lost') ORDER BY l.created_at DESC LIMIT 1", propertyId, phone);
