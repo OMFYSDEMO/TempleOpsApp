@@ -438,6 +438,19 @@ describe("STAAH booking engine (website) confirmations", () => {
     expect(paid).toEqual([{ booking_id: parts[0].id, s: parts[0].gross_paise }, { booking_id: parts[1].id, s: 1575000 - parts[0].gross_paise }]);
   });
 
+  it("two different rooms on the same dates: one booking with each room at its own price, not 2 × the first type", async () => {
+    // Kerala Miles, 31 Dec 2026: Superior ₹6,000 + Executive ₹7,500 for one night was read as 2 × Superior Balcony.
+    const seg = (room: string, amt: string, tot: string) => `${room} - MORNING BLISS\nComplimentary Wi-Fi\nCHECK-IN\n12\u200c Mar\u200c 2027\nETA 02\u200c:\u200c00\u200c PM\n→\t\nCHECK-OUT\n13\u200c Mar\u200c 2027\n12\u200c:\u200c00\u200c PM\nAgent Two Rooms · 2 adults\n12 Mar, 2027\tINR ${amt}\nTaxes\tINR ${tot}\n`;
+    const text = `The Meadows Varkala\nmeadowsvarkala@gmail.com\nBOOKING ID\n10609000001999990077\nConfirmed\nGUEST INFORMATION\nAgent Two Rooms\nagent2@example.com\n+91 9811100077\nDear Agent Two Rooms ,\nGreetings from The Meadows !\n\n` +
+      seg("Superior Balcony", "6,000.00", "300.00") + seg("Executive Suite", "7,500.00", "375.00") +
+      `ROOMS\nSuperior Balcony\tINR 6,000.00\nExecutive Suite\tINR 7,500.00\nSub Total\tINR 13,500.00\nTaxes\tINR 675.00\nTotal\tINR 14,175.00\nAmount Paid\tINR 14,175.00\nPayment received: INR 14,175.00 via AIRPAY\n`;
+    const ing = await ok("prachi", "POST", "/api/inbox/ingest", { from: "noreply@mybookingsite.io", subject: "(Confirmed) Agent Two Rooms Reservation No:10609000001999990077-The Meadows Varkala", text });
+    expect(ing.parsed.data.segments).toHaveLength(2);
+    expect(ing.auto.what).toBe("booked");
+    const rooms = await sql("SELECT br.room_id, br.nightly_rate_paise FROM booking_rooms br WHERE br.booking_id = ? ORDER BY br.room_id", ing.booking_id);
+    expect(rooms).toEqual([{ room_id: "loc_r3", nightly_rate_paise: 600000 }, { room_id: "loc_r4", nightly_rate_paise: 750000 }]);
+  });
+
   it("two rooms in one confirmation: the booking total is the grand total, not the first room's line", async () => {
     // Each room line carries its own "Total"; the booking's Total comes last, after Sub Total.
     const two = html("179000000000777", "Two Rooms Guest", "Premium Lawn View", "21 Dec 2027", "22 Dec 2027", "5,292.00", "10,584.00")
