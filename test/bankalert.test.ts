@@ -53,8 +53,9 @@ describe("Bank transaction alerts", () => {
     const ing = await ok("prachi", "POST", "/api/inbox/ingest", { from: "transaction.alerts@idfcfirstbank.com", subject: "Transaction alert from IDFC FIRST Bank", html: alert("4,765.00", "KSEB LTD", "N296260012", "499,116.33", "22-10-2026 10:00:01", "debited") });
     expect(ing.status).toBe("approved"); expect(ing.auto.what).toBe("statement line");
     const line = (await sql("SELECT status, tier, match_kind, amount_paise FROM bank_statement_lines WHERE reference = 'N296260012'"))[0];
-    expect(line).toMatchObject({ status: "proposed", tier: 1, match_kind: "expense", amount_paise: -476500 });
-    expect((await ok("shaji", "GET", "/api/recon?period=2026-10")).lines.find((l: any) => l.reference === "N296260012").match.via).toBe("bank alert");
+    // The bank reference is on the expense: certain, so it matches itself (no one has to press Accept).
+    expect(line).toMatchObject({ status: "matched", tier: 1, match_kind: "expense", amount_paise: -476500 });
+    expect((await ok("shaji", "GET", "/api/recon?period=2026-10")).lines.find((l: any) => l.reference === "N296260012").match.via).toBe("auto-matched");
   });
 
   it("an older alert forwarded later does not replace the newer balance the bank reported", async () => {

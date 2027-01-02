@@ -1,3 +1,4 @@
+import { queueForRole } from "../services/work";
 import { newRouter, requireCap, body, str, optStr, int, oneOf, paise, optDate } from "../app";
 import { Batch, HttpError, all, one, id } from "../db";
 import { gstinFormatValid } from "../domain/gst";
@@ -16,8 +17,11 @@ r.get("/me", async (c) => {
   const actor = c.get("actor"); const p = c.get("property");
   const caps = Object.entries(CAN).filter(([, roles]) => roles.includes(actor.role)).map(([k]) => k);
   const unread = await one<{ n: number }>(c.env.DB, "SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL", actor.id);
+  // To clear today: the count on My work. This, not the bell, is the number that has to reach zero.
+  let toClear = 0;
+  if (caps.includes("work")) { try { toClear = (await queueForRole(c.env.DB, p, actor.role)).to_clear; } catch (e) { console.error("to_clear failed", e); } }
   const cred = await one<{ must_change: number }>(c.env.DB, "SELECT must_change FROM credentials WHERE user_id = ?", actor.id);
-  return c.json({ must_change_password: !!cred?.must_change, has_password: !!cred, actor, property: { id: p.id, name: p.name, gstin: p.gstin, timezone: p.timezone, today: todayIn(p.timezone), invoice_prefix: p.invoice_prefix, auto_approve_on_tariff: p.auto_approve_on_tariff === 1, gst_nil_upto_paise: p.gst_nil_upto_paise, gst_threshold_paise: p.gst_threshold_paise, gst_rate_below_bp: p.gst_rate_below_bp, gst_rate_above_bp: p.gst_rate_above_bp }, capabilities: caps, unread_notifications: unread?.n ?? 0 });
+  return c.json({ to_clear: toClear, must_change_password: !!cred?.must_change, has_password: !!cred, actor, property: { id: p.id, name: p.name, gstin: p.gstin, timezone: p.timezone, today: todayIn(p.timezone), invoice_prefix: p.invoice_prefix, auto_approve_on_tariff: p.auto_approve_on_tariff === 1, gst_nil_upto_paise: p.gst_nil_upto_paise, gst_threshold_paise: p.gst_threshold_paise, gst_rate_below_bp: p.gst_rate_below_bp, gst_rate_above_bp: p.gst_rate_above_bp }, capabilities: caps, unread_notifications: unread?.n ?? 0 });
 });
 
 r.get("/ref", async (c) => {
@@ -27,7 +31,7 @@ r.get("/ref", async (c) => {
     all(c.env.DB, "SELECT id, code, name, collection_type, commission_bp, commission_gst_bp, commission_rcm_bp, payment_fee_bp, tcs_bp, tds_bp FROM channels WHERE property_id = ? AND active = 1", p.id),
     all(c.env.DB, "SELECT id, kind, name, holder_role, is_default, account_no FROM money_accounts WHERE property_id = ? AND active = 1 ORDER BY kind, is_default DESC, name", p.id),
     all(c.env.DB, "SELECT id, name, role FROM users WHERE property_id = ? AND active = 1", p.id),
-    all(c.env.DB, "SELECT id, room_id, name, rate_paise, from_date, to_date, priority FROM rate_cards WHERE property_id = ? ORDER BY room_id, priority", p.id),
+    all(c.env.DB, "SELECT id, room_id, name, rate_paise, from_date, to_date, priority, segment FROM rate_cards WHERE property_id = ? ORDER BY room_id, priority", p.id),
     all(c.env.DB, "SELECT id, location_id, name, sort FROM equipment WHERE property_id = ? AND active = 1 ORDER BY sort, name", p.id),
   ]);
   // The front desk and sales get account names (to say where a UPI landed) but no account numbers, and no OTA commercial terms.
@@ -204,25 +208,6 @@ admin.patch("/accounts/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-admin.post("/rate-cards", async (c) => {
-  const p = c.get("property"); const x = await body(c);
-  const room = await one(c.env.DB, "SELECT id FROM locations WHERE id = ? AND property_id = ? AND kind = 'room'", str(x.room_id, "room_id"), p.id);
-  if (!room) throw new HttpError(400, "unknown room");
-  const rid = id("rc");
-  const b = new Batch(c.env.DB, c.get("actor"));
-  b.add("INSERT INTO rate_cards (id, property_id, room_id, name, rate_paise, from_date, to_date, priority) VALUES (?,?,?,?,?,?,?,?)", rid, p.id, x.room_id, str(x.name, "name"), paise(x.rate_paise, "rate_paise"), optDate(x.from_date, "from_date"), optDate(x.to_date, "to_date"), int(x.priority ?? 0, "priority", { min: 0, optional: true }));
-  b.audit("rate_card.create", "rate_card", rid, null, x);
-  await b.run();
-  return c.json({ id: rid }, 201);
-});
-admin.delete("/rate-cards/:id", async (c) => {
-  const p = c.get("property");
-  const b = new Batch(c.env.DB, c.get("actor"));
-  b.add("DELETE FROM rate_cards WHERE id = ? AND property_id = ?", c.req.param("id"), p.id);
-  b.audit("rate_card.delete", "rate_card", c.req.param("id"), null, null);
-  await b.run();
-  return c.json({ ok: true });
-});
 /** Common areas and the equipment in them (kitchen: microwave, oven, fridge…), for maintenance tasks. */
 admin.post("/locations", async (c) => {
   const p = c.get("property"); const x = await body(c);

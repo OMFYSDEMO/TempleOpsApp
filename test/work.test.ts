@@ -34,7 +34,9 @@ describe("Work queue", () => {
     await runCron(env as any); // a second pass raises nothing new
     const rows = await sql("SELECT * FROM work_escalations WHERE item_key = ?", `inbox:${inbox.id}`);
     expect(rows.length).toBe(1); expect(rows[0].escalated_to).toBe("revenue"); expect(rows[0].cleared_at).toBeNull();
-    expect((await sql("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'work_overdue' AND ref_id = ?", `inbox:${inbox.id}`))[0].n).toBe(1);
+    // One digest line per desk (not one per item), and not again within the day.
+    const digest = await sql("SELECT message FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.kind = 'work_overdue' AND u.role = 'revenue'");
+    expect(digest.length).toBe(1); expect(digest[0].message).toMatch(/went overdue with sales/);
     const revenue = await ok("trupti", "GET", "/api/work");
     expect(revenue.raised.find((i: any) => i.key === `inbox:${inbox.id}`)).toBeTruthy();
     const owner = await ok("shaji", "GET", "/api/work");
@@ -45,5 +47,20 @@ describe("Work queue", () => {
     const slips = await ok("shaji", "GET", "/api/work/slips?days=7");
     expect(slips.slips.find((s: any) => s.item_key === `inbox:${inbox.id}`).waited_hours).toBeGreaterThan(4);
     expect((await ok("prachi", "GET", "/api/work")).items.find((i: any) => i.key === `inbox:${inbox.id}`)).toBeUndefined();
+  });
+
+  it("last month's close sits with the revenue desk until it is pre-cleared, then with the accountant, and opens that month", async () => {
+    const { todayIn, periodOf, previousPeriod } = await import("../src/domain/dates");
+    const today = todayIn("Asia/Kolkata");
+    if (today.slice(8) < "05") return; // the item only appears from the 5th
+    const prev = previousPeriod(periodOf(today));
+    await sql("DELETE FROM period_locks WHERE period = ?", prev);
+    const rev = (await ok("trupti", "GET", "/api/work")).items.find((i: any) => i.key === `lock:${prev}`);
+    expect(rev).toMatchObject({ owner_role: "revenue", href: `#revdash?period=${prev}` });
+    expect((await ok("ca", "GET", "/api/work")).items.find((i: any) => i.key === `lock:${prev}`)).toBeUndefined();
+    await sql("INSERT INTO period_locks (property_id, period, status) VALUES ('prop_meadows', ?, 'precleared')", prev);
+    const ca = (await ok("ca", "GET", "/api/work")).items.find((i: any) => i.key === `lock:${prev}`);
+    expect(ca).toMatchObject({ owner_role: "accountant", href: `#close?period=${prev}` });
+    await sql("DELETE FROM period_locks WHERE period = ?", prev);
   });
 });

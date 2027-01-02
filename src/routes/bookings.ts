@@ -1,11 +1,12 @@
-import { newRouter, requireCap, body, str, optStr, int, date, oneOf } from "../app";
+import { newRouter, requireCap, requireAny, body, str, optStr, int, date, oneOf } from "../app";
 import { Batch, HttpError, all, one, id, assertPeriodOpen } from "../db";
 import { nowIso, todayIn } from "../domain/dates";
-import { createBooking, cancelBooking, loadBooking, paidOnBooking , amendBooking, requestRefund } from "../services/bookings";
+import { createBooking, cancelBooking, loadBooking, paidOnBooking, linkedParts, amendBooking, requestRefund } from "../services/bookings";
 import { allowed } from "../auth";
 import { formatINR } from "../domain/money";
 import { openCloseouts } from "../services/staah";
 import { refundQuote, REASONS, type RefundInput } from "../services/refunds";
+import { tomorrowBrief, briefText } from "../services/brief";
 
 const r = newRouter();
 
@@ -71,12 +72,13 @@ r.get("/:id", requireCap("bookings_read"), async (c) => {
     all(c.env.DB, "SELECT * FROM audit_log WHERE entity = 'booking' AND entity_id = ? ORDER BY at", bk.id),
   ]);
   const paid = await paidOnBooking(c.env.DB, bk.id);
+  const linked = await linkedParts(c.env.DB, p.id, bk.id);
   // OTA commercial terms and gateway fees are the revenue desk's, owner's and CA's; the desks see the stay and what was collected.
   if (!allowed(c.get("actor"), "finance")) {
     for (const k of ["commission_bp", "commission_gst_bp", "commission_rcm_bp", "commission_base", "payment_fee_bp", "payment_fee_base", "tcs_bp", "tds_bp"]) delete (channel as any)?.[k];
     for (const pay of payments as any[]) delete pay.fee_expense_id;
   }
-  return c.json({ booking: bk, guest, channel, rooms, payments, invoices, approvals, audit, paid_paise: paid, balance_paise: bk.gross_paise - paid });
+  return c.json({ booking: bk, guest, channel, rooms, payments, invoices, approvals, audit, paid_paise: paid, balance_paise: bk.gross_paise - paid, linked });
 });
 
 /** Manual direct booking (W2). */
@@ -197,6 +199,15 @@ r.post("/:id/no-show", requireCap("frontdesk"), async (c) => {
 });
 
 // ---- Front desk (Sindhu) ----
+/** Tomorrow's arrivals and departures to prepare the rooms, with the same list as a WhatsApp message. */
+r.get("/frontdesk/tomorrow", requireAny("frontdesk", "bookings_write"), async (c) => {
+  const p = c.get("property");
+  const on = c.req.query("date");
+  if (on && !/^\d{4}-\d{2}-\d{2}$/.test(on)) throw new HttpError(400, "date must be YYYY-MM-DD");
+  const brief = await tomorrowBrief(c.env.DB, p, on || undefined);
+  return c.json({ ...brief, text: briefText(brief, p.name) });
+});
+
 r.get("/frontdesk/today", requireCap("frontdesk"), async (c) => {
   const p = c.get("property");
   const today = c.req.query("date") ?? todayIn(p.timezone);
@@ -205,7 +216,7 @@ r.get("/frontdesk/today", requireCap("frontdesk"), async (c) => {
       (SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount_paise ELSE amount_paise END),0) FROM payments WHERE booking_id = b.id AND status != 'void') AS paid_paise,
       (SELECT COUNT(*) FROM guest_documents d WHERE d.booking_id = b.id AND d.deleted_at IS NULL) AS doc_count, b.guest_nationality, b.form_c_status
      FROM bookings b JOIN guests g ON g.id = b.guest_id JOIN channels ch ON ch.id = b.channel_id WHERE b.property_id = ? AND ${where} ORDER BY b.check_in`;
-  const [arrivals, late, departures, inHouse] = await Promise.all([
+  const [arrivals, late, departures, inHouse, overdue] = await Promise.all([
     all(c.env.DB, sql("b.check_in = ? AND b.status IN ('approved','provisional')"), p.id, today),
     // Stays that have already started (or end today) but were never checked in: a guest who came late,
     // or a check-in the desk forgot. Without this list they appear on My work but nowhere on the desk.
@@ -213,8 +224,11 @@ r.get("/frontdesk/today", requireCap("frontdesk"), async (c) => {
     all(c.env.DB, sql("b.check_in < ? AND b.status IN ('approved','provisional')"), p.id, today),
     all(c.env.DB, sql("b.check_out = ? AND b.status = 'checked_in'"), p.id, today),
     all(c.env.DB, sql("b.status = 'checked_in' AND b.check_out > ?"), p.id, today),
+    // Checked in but the check-out date has passed: the guest left and nobody checked them out. Without this list
+    // the stay is on no list at all and the desk cannot check it out.
+    all(c.env.DB, sql("b.status = 'checked_in' AND b.check_out < ?"), p.id, today),
   ]);
-  return c.json({ date: today, arrivals, late_arrivals: late, departures, in_house: inHouse });
+  return c.json({ date: today, arrivals, late_arrivals: late, departures, in_house: inHouse, overdue_departures: overdue });
 });
 
 r.post("/:id/check-in", requireCap("frontdesk"), async (c) => {

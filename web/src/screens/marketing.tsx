@@ -8,7 +8,7 @@ import type { Me, Ref } from "../app";
  * Leads by source and month, how fast sales answered, bookings and revenue those leads became, and the
  * marketing spend from the expense book, so cost per lead and cost per booking are real figures.
  */
-const SOURCE_LABEL: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", website: "Website", whatsapp: "WhatsApp", phone: "Phone", walkin: "Walk-in", other: "Other" };
+const SOURCE_LABEL: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", google: "Google", website: "Website", whatsapp: "WhatsApp", phone: "Phone", walkin: "Walk-in", other: "Other" };
 const monthLabel = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
 const pct = (a: number, b: number) => b ? `${Math.round((a / b) * 100)}%` : "—";
 const money = (v: number | null) => v === null ? "—" : inr(v);

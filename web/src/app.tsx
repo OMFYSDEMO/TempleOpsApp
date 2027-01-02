@@ -9,10 +9,13 @@ import { Approvals, Payouts, Reconcile, RevenueOverview, OwnerDashboard, BankExp
 import { MyWork } from "./screens/work";
 import { GuestIds } from "./screens/ids";
 import { Marketing } from "./screens/marketing";
+import { Salary } from "./screens/salary";
+import { Bills } from "./screens/bills";
+import { Rates } from "./screens/rates";
 import { Login, ResetPassword, ChangePassword } from "./screens/auth";
 import { Icon } from "./icons";
 
-export interface Me { actor: { id: string; name: string; role: string; email: string; via?: string }; property: { id: string; name: string; gstin: string | null; today: string; auto_approve_on_tariff: boolean; gst_nil_upto_paise: number; gst_threshold_paise: number; gst_rate_below_bp: number; gst_rate_above_bp: number }; capabilities: string[]; unread_notifications: number; must_change_password?: boolean; has_password?: boolean; }
+export interface Me { to_clear?: number; actor: { id: string; name: string; role: string; email: string; via?: string }; property: { id: string; name: string; gstin: string | null; today: string; auto_approve_on_tariff: boolean; gst_nil_upto_paise: number; gst_threshold_paise: number; gst_rate_below_bp: number; gst_rate_above_bp: number }; capabilities: string[]; unread_notifications: number; must_change_password?: boolean; has_password?: boolean; }
 export interface Ref { locations: any[]; equipment?: { id: string; location_id: string; name: string }[]; channels: any[]; accounts: any[]; users: any[]; rate_cards: any[]; expense_categories: { code: string; label: string; family: string; petty: boolean; bank: boolean }[]; expense_families: string[]; common_categories: { petty: string[]; bank: string[] }; }
 /** Whether this person has the screen behind a link, so checklists only link where the reader can go. */
 export const canOpen = (me: Me, key: string) => SCREENS.some((s) => s.key === key && me.capabilities.includes(s.cap));
@@ -20,7 +23,7 @@ export const catLabel = (refs: Ref, code: string) => refs.expense_categories?.fi
 
 type Screen = { key: string; label: string; cap: string; group: string; comp: (p: { me: Me; refs: Ref }) => any; mobile?: boolean; icon: string };
 const SCREENS: Screen[] = [
-  { key: "work", label: "My work", cap: "work", group: "Today", comp: MyWork, mobile: true, icon: "tasks" },
+  { key: "work", label: "To clear today", cap: "work", group: "Today", comp: MyWork, mobile: true, icon: "tasks" },
   { key: "leads", label: "Leads", cap: "leads", group: "Sales", comp: Leads, mobile: true, icon: "leads" },
   { key: "inbox", label: "Inbox — bookings", cap: "inbox", group: "Sales", comp: Inbox, mobile: true, icon: "inbox" },
   { key: "resv", label: "Reservations", cap: "bookings_write", group: "Sales", comp: Reservations, mobile: true, icon: "calendar" },
@@ -32,6 +35,7 @@ const SCREENS: Screen[] = [
   { key: "tasks", label: "Tasks", cap: "tasks", group: "Property", comp: Tasks, mobile: true, icon: "tasks" },
   { key: "pexp", label: "Expenses & petty cash", cap: "petty_expenses", group: "Property", comp: Expenses, icon: "receipt" },
   { key: "appr", label: "Approvals", cap: "approvals", group: "Revenue", comp: Approvals, mobile: true, icon: "check" },
+  { key: "rates", label: "Room rates", cap: "rates", group: "Revenue", comp: Rates, icon: "percent" },
   { key: "payouts", label: "OTA payouts", cap: "settlements", group: "Revenue", comp: Payouts, icon: "swap" },
   { key: "recon", label: "Smart Reconcile", cap: "recon", group: "Revenue", comp: Reconcile, icon: "reconcile" },
   { key: "revdash", label: "Revenue overview", cap: "revenue_reports", group: "Revenue", comp: RevenueOverview, icon: "chart" },
@@ -42,6 +46,8 @@ const SCREENS: Screen[] = [
   { key: "close", label: "Month close", cap: "close", group: "Close & file", comp: MonthClose, icon: "lock" },
   { key: "gst", label: "GST filing sheet", cap: "gst", group: "Close & file", comp: GstSheet, icon: "percent" },
   { key: "audit", label: "Change log", cap: "audit", group: "Close & file", comp: AuditLog, icon: "history" },
+  { key: "bills", label: "Bills for CA", cap: "bills_view", group: "Close & file", comp: Bills, icon: "file" },
+  { key: "salary", label: "Sales salary", cap: "salary", group: "Close & file", comp: Salary, icon: "banknote" },
 ];
 const LOCK: Record<string, string> = { sales: "Bookings & reservations only. Own unapproved entries editable. No P&L.", property: "Check-in/out, collections, tasks, petty cash. No P&L, no settings.", revenue: "Approves exceptions, payouts, reconciliation, pre-close. Revenue — not expense P&L.", owner: "Oversight + bank-paid expenses. Holds users, backups, final say.", accountant: "Locks months, files GST, reads the change log. No user admin." };
 const DEV_USERS = ["shajianandan@gmail.com", "bookings@meadowsvarkala.com", "meadowsvarkala@gmail.com", "trupti@truvic.co.in", "shubham.kandalkar@gmail.com"];
@@ -66,6 +72,8 @@ export function App() {
     catch (e: any) { setMe(null); if (e?.status === 401) setSignedOut(true); else setErr(e?.message ?? String(e)); }
   };
   useEffect(() => { load(); get("/health").then((h) => setAppEnv(h.env)).catch(() => {}); }, []);
+  // Keep the to-clear count live: it drops as the desk clears items, on any screen.
+  useEffect(() => { const t = setInterval(() => { if (document.visibilityState === "visible" && navigator.onLine) get<Me>("/me").then((m) => setMe((cur) => cur ? { ...cur, to_clear: m.to_clear, unread_notifications: m.unread_notifications } : cur)).catch(() => {}); }, 120_000); return () => clearInterval(t); }, []);
   useEffect(() => onQueueChange(() => setQueued(readQueue().length)), []);
   useEffect(() => { if (navigator.onLine && readQueue().length) flush().then((n) => { if (n) toast(`${n} queued entr${n === 1 ? "y" : "ies"} synced`); }); }, [me?.actor.id]);
   const signOut = async () => { try { await post("/auth/logout"); } catch {} setDevUser(null); setMe(null); setSignedOut(true); location.hash = ""; };
@@ -92,6 +100,7 @@ export function App() {
       <div className="spacer" />
       {queued > 0 && <span className="queue">{queued} pending sync</span>}
       <button className="iconbtn" onClick={() => setThemeOpen(true)} title="Theme settings" aria-label="Theme settings"><Icon name="palette" /></button>
+      {me.capabilities.includes("work") && <a className={`toclear ${me.to_clear ? "has" : ""}`} href="#work" title="To clear today: the jobs on you right now" aria-label={`To clear today: ${me.to_clear ?? 0}`}>{me.to_clear ? <><b>{me.to_clear}</b><span> to clear</span></> : <span>All clear</span>}</a>}
       <button className="iconbtn" onClick={openNotifs} title="Notifications" aria-label={me.unread_notifications > 0 ? `Notifications, ${me.unread_notifications} unread` : "Notifications"}><Icon name="bell" />{me.unread_notifications > 0 && <b>{me.unread_notifications}</b>}</button>
       <details className="usermenu"><summary><span className="avatar">{initials}</span><span>{me.actor.name}</span><span className="role">· {me.actor.role}</span><Icon name="chevron" size={14} /></summary><div>
         <div className="sub"><b>{me.actor.name}</b> · {me.actor.role}<br />{me.actor.email}</div>
@@ -106,7 +115,7 @@ export function App() {
         <a className="brand" href="#"><span className="mark">A</span><span><b>AVOS</b><small>{me.property.name}</small></span><button type="button" className="btn menu-close" aria-label="Close navigation" onClick={() => setNavOpen(false)}>×</button></a>
         {groups.map((g) => { const isOpen = g === current.group || openGroups.includes(g); return <div key={g} className={`navgrp ${isOpen ? "open" : ""}`}>
           <button type="button" className="grp" aria-expanded={isOpen} onClick={() => toggleGroup(g)}><span>{g}</span>{g === current.group && !isOpen ? null : <Icon name="chevron" size={14} />}</button>
-          {isOpen && visible.filter((s) => s.group === g).map((s) => <a key={s.key} href={`#${s.key}`} className={`item ${s.key === current.key ? "on" : ""}`}><Icon name={s.icon} />{s.label}</a>)}
+          {isOpen && visible.filter((s) => s.group === g).map((s) => <a key={s.key} href={`#${s.key}`} className={`item ${s.key === current.key ? "on" : ""}`}><Icon name={s.icon} />{s.label}{s.key === "work" && me.to_clear ? <b className="navcount">{me.to_clear}</b> : null}</a>)}
         </div>; })}
         <div className="foot"><b>{me.actor.role.charAt(0).toUpperCase() + me.actor.role.slice(1)} access</b>{roleNote}</div>
       </nav>

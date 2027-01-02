@@ -141,6 +141,8 @@ export const CAN: Record<string, Role[]> = {
   close: ["accountant", "owner"],
   gst: ["accountant", "owner"],
   admin: ["owner"],
+  // Room rates (tariff card): the revenue desk sets them alongside STAAH and the OTAs; the owner is told of each change.
+  rates: ["revenue", "owner"],
   audit: ["owner", "accountant", "revenue"],
   // What an account holds (cash in hand, petty cash, banks). Not the front desk: the person holding the cash counts it
   // without seeing the books' figure (a blind count) and the revenue desk checks the difference.
@@ -151,6 +153,12 @@ export const CAN: Record<string, Role[]> = {
   ids_capture: ["property", "owner"],
   ids_view: ["sales", "property", "revenue", "owner"],
   form_c: ["sales", "revenue", "owner"],
+  // Sales salary: the owner, the CA and the revenue desk (Jan 2027, owner) see everyone's; a salesperson sees their own (enforced in the route). Only the owner sets it.
+  salary: ["sales", "owner", "accountant", "revenue"],
+  // Bills for the CA (OTA invoices, GST challans and returns, TDS/TCS certificates): the revenue desk and the owner
+  // upload, the CA downloads and ticks them as checked.
+  bills_upload: ["revenue", "owner"],
+  bills_view: ["revenue", "owner", "accountant"],
 };
 
 export function allowed(actor: Actor, cap: keyof typeof CAN): boolean {

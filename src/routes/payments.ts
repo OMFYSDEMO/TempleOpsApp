@@ -3,8 +3,8 @@ import { Batch, HttpError, all, one, id, assertPeriodOpen } from "../db";
 import { nowIso, todayIn } from "../domain/dates";
 import { allowed } from "../auth";
 import { applyBp } from "../domain/money";
-import { loadBooking, paidOnBooking } from "../services/bookings";
-import { recordPayment, METHODS } from "../services/payments";
+import { loadBooking, paidOnBooking, linkedParts } from "../services/bookings";
+import { recordPayment, assertReferenceFree, METHODS } from "../services/payments";
 import { rankStaysForPayment } from "../services/airpayMatch";
 
 const r = newRouter();
@@ -76,12 +76,34 @@ r.post("/", requireCap("payments"), async (c) => {
   const p = c.get("property"); const actor = c.get("actor");
   const x = await body(c);
   if (actor.role === "sales" && !SALES_METHODS.includes(x.method as string)) throw new HttpError(403, "sales record UPI, bank transfer, card or Airpay payments; cash is collected at the property");
-  const res = await recordPayment(c.env.DB, actor, p, {
+  const input = {
     idempotency_key: optStr(x.idempotency_key, "idempotency_key"), booking_id: optStr(x.booking_id, "booking_id"), guest_id: optStr(x.guest_id, "guest_id"),
     method: oneOf(x.method, "method", METHODS), amount_paise: paise(x.amount_paise, "amount_paise"), received_on: optStr(x.received_on, "received_on"),
     account_id: optStr(x.account_id, "account_id"), fee_bp: x.fee_bp === undefined ? undefined : int(x.fee_bp, "fee_bp", { min: 0, max: 1000 }),
     reference: optStr(x.reference, "reference"), inbox_item_id: optStr(x.inbox_item_id, "inbox_item_id"),
-  });
+  };
+  // One reservation booked as linked bookings (rooms on different dates): a payment larger than this room's balance
+  // fills it, then the next rooms in order; the last room takes anything left over. One transfer, one total.
+  const parts = input.booking_id && !input.inbox_item_id ? await linkedParts(c.env.DB, p.id, input.booking_id) : [];
+  const here = parts.find((x) => x.id === input.booking_id);
+  if (here && input.amount_paise > Math.max(0, here.balance_paise)) {
+    const others = parts.filter((x) => x.id !== here.id && !["cancelled", "no_show"].includes(x.status));
+    const order = [here, ...others];
+    if (!input.idempotency_key || !(await one(c.env.DB, "SELECT 1 AS x FROM payments WHERE property_id = ? AND idempotency_key = ?", p.id, input.idempotency_key))) await assertReferenceFree(c.env.DB, p.id, input.method, input.reference);
+    let left = input.amount_paise; const split: { booking_id: string; amount_paise: number; id: string }[] = [];
+    for (const [i, part] of order.entries()) {
+      const amt = i === order.length - 1 ? left : Math.min(left, Math.max(0, part.balance_paise));
+      if (amt <= 0) continue;
+      const r = await recordPayment(c.env.DB, actor, p, { ...input, booking_id: part.id, amount_paise: amt, split_part: true, idempotency_key: input.idempotency_key ? (split.length ? `${input.idempotency_key}:${split.length + 1}` : input.idempotency_key) : null });
+      if (r.duplicate) return c.json({ id: r.id, duplicate: true });
+      split.push({ booking_id: part.id, amount_paise: amt, id: r.id });
+      left -= amt; if (left <= 0) break;
+    }
+    const after = await linkedParts(c.env.DB, p.id, here.id);
+    const balance = after.filter((x) => !["cancelled", "no_show"].includes(x.status)).reduce((s, x) => s + x.balance_paise, 0);
+    return c.json({ id: split[0].id, kind: null, fee_expense_id: null, balance_paise: balance, split }, 201);
+  }
+  const res = await recordPayment(c.env.DB, actor, p, input);
   if (res.duplicate) return c.json({ id: res.id, duplicate: true });
   return c.json({ id: res.id, kind: res.kind, fee_expense_id: res.fee_expense_id, balance_paise: res.balance_paise }, 201);
 });

@@ -11,6 +11,8 @@ function age(h: number): string {
 }
 const KIND_LABEL: Record<string, string> = { inbox: "Inbox", lead: "Lead", receipt: "Receipt", paidonline: "Online payment", arrival: "Arrival", departure: "Departure", overstay: "Overstay", task: "Task", approval: "Approval", payout: "OTA payout", bank: "Bank line", lock: "Month lock", file: "GST filing", idproof: "ID proof", formc: "Form C", idarchive: "ID archive" };
 
+const DESK: Record<string, string> = { sales: "Sales", property: "Front desk", revenue: "Revenue desk", accountant: "Accountant", owner: "You (owner)" };
+
 function Item({ it, raised }: { it: any; raised?: boolean }) {
   return <div className="row">
     <div style={{ minWidth: 0 }}>
@@ -30,12 +32,15 @@ export function MyWork({ me }: { me: Me; refs: Ref }) {
   const { items, raised, overdue } = q.data;
   const first = me.actor.name.split(" ")[0];
   return <>
-    <h1>My work <small>{items.length === 0 ? `Nothing waiting on you, ${first}.` : `${items.length} item${items.length > 1 ? "s" : ""} on you${overdue ? `, ${overdue} overdue` : ""}. Oldest first; nothing here is entered twice, it is what the books already know.`}</small></h1>
+    <h1>To clear today <small>{items.length === 0 ? `All clear, ${first}. Nothing is waiting on you.` : `${items.length} item${items.length > 1 ? "s" : ""} on you${overdue ? `, ${overdue} overdue` : ""}. Each one leaves this list by itself when the job is done in AVOS; the goal is zero before you leave.`}</small></h1>
     <div className="kpi">
       <div className="k"><small>On you now</small><b>{items.length}</b></div>
       <div className="k"><small>Overdue</small><b style={overdue ? { color: "var(--bad)" } : undefined}>{overdue}</b></div>
       <div className="k"><small>Raised to you from other desks</small><b>{raised.length}</b></div>
     </div>
+    {q.data.desks && Object.keys(q.data.desks).length > 0 && <Card title="Team · what is on each desk" sub="the same list each person sees as To clear today; red means something has waited past its time">
+      <div className="kpi">{Object.entries(q.data.desks as Record<string, { open: number; overdue: number }>).sort((a, b) => b[1].overdue - a[1].overdue).map(([role, d]) => <div className="k" key={role}><small>{DESK[role] ?? role}</small><b style={d.overdue ? { color: "var(--bad)" } : undefined}>{d.open}</b><small>{d.overdue ? `${d.overdue} overdue` : "on time"}</small></div>)}</div>
+    </Card>}
     {items.length > 0 && <Card title={overdue ? "Overdue, then waiting" : "Waiting on you"} sub="each item shows how long it has waited and how long it may wait before it is raised to the next desk" tone={overdue ? "amb" : undefined}>{items.map((it: any) => <Item key={it.key} it={it} />)}</Card>}
     {items.length === 0 && <Card><Empty>Nothing on your desk. New emails, leads, arrivals, approvals and tasks appear here the moment they exist.</Empty></Card>}
     {raised.length > 0 && <Card title={me.actor.role === "owner" ? "Overdue elsewhere" : "Raised to you"} sub={me.actor.role === "owner" ? "waited past its tolerance on another desk; the person responsible has been told once" : "past its tolerance on the desk below you; nudge, or do it"}>{raised.map((it: any) => <Item key={it.key} it={it} raised />)}</Card>}

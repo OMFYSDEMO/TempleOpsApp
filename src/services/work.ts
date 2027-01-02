@@ -22,7 +22,7 @@ export const ESCALATE_TO: Record<string, string | null> = { sales: "revenue", pr
 
 /** Hours an item may wait before it is overdue. Start loose; tighten once the slip report shows what is normal. */
 export const TOLERANCE: Record<string, number> = {
-  inbox: 2, lead: 1, staah: 2, receipt: 24, paidonline: 6,
+  inbox: 2, lead: 1, followup: 2, staah: 2, receipt: 24, paidonline: 6,
   arrival: 4, departure: 4, overstay: 1, task: 24, unpaid: 24, refund: 48, gstslab: 24, airpay: 24,
   approval: 4, payout: 7 * 24, bank: 7 * 24,
   lock: 72, file: 72,
@@ -48,6 +48,7 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
     const d = r.parsed_json ? JSON.parse(r.parsed_json) : {};
     // Bank alerts and gateway receipts that could not post themselves are the revenue desk's, never sales'.
     const finance = ["bank_alert", "payment"].includes(r.kind) || ["bank", "airpay"].includes(r.source) || String(r.auto_note ?? "").startsWith(AFTER_STAY);
+    if (r.kind === "arrivals_summary") { out.push(item("inbox", `inbox:${r.id}`, "Booking.com arrival not in AVOS", r.auto_note ?? null, "sales", r.received_at, "#inbox", now)); continue; }
     out.push(item("inbox", `inbox:${r.id}`, `${d.guest_name ?? r.subject ?? "Email"} · ${r.kind.replace("_", " ")} from ${r.source}`, r.auto_note ?? null, finance ? "revenue" : "sales", r.received_at, "#inbox", now));
   }
   // Revenue: a bank alert AVOS could not post (account digits unknown, unreadable) waits in the inbox for the revenue desk.
@@ -55,6 +56,9 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
     out.push(item("inbox", `inbox:${r.id}`, `Bank alert not posted · ${r.subject ?? "bank email"}`, r.auto_note ?? null, "revenue", r.received_at, "#inbox", now));
   for (const r of await all<any>(db, "SELECT l.id, l.created_at, l.check_in, l.source, g.name FROM leads l LEFT JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND l.status = 'new' ORDER BY l.created_at", p.id))
     out.push(item("lead", `lead:${r.id}`, `${r.name ?? "Lead"} · ${r.source} enquiry unanswered`, r.check_in ? `wants ${r.check_in}` : null, "sales", r.created_at, "#leads", now));
+  // Sales: follow-ups whose time has come (the call-back promised to the guest).
+  for (const r of await all<any>(db, "SELECT l.id, l.follow_up_at, l.follow_up_note, l.source, g.name FROM leads l LEFT JOIN guests g ON g.id = l.guest_id WHERE l.property_id = ? AND l.status NOT IN ('won','lost') AND l.follow_up_at IS NOT NULL AND l.follow_up_at <= ? ORDER BY l.follow_up_at", p.id, now))
+    out.push(item("followup", `followup:${r.id}:${r.follow_up_at}`, `Follow up ${r.name ?? "lead"} · ${r.source}`, r.follow_up_note ?? null, "sales", r.follow_up_at, "#leads", now));
   // Sales: STAAH changes owed for bookings made, cancelled or moved by hand in AVOS, so no channel sells those nights.
   for (const r of await all<any>(db, "SELECT id, action, check_in, check_out, rooms, guest_name, created_at FROM staah_closeouts WHERE property_id = ? AND status = 'open' ORDER BY created_at", p.id))
     out.push(item("staah", `staah:${r.id}`, `${r.action === "close" ? "Close out" : "Reopen"} in STAAH · ${r.rooms} · ${r.check_in} → ${r.check_out}${r.guest_name ? ` · ${r.guest_name}` : ""}`, r.action === "close" ? "booked in AVOS by hand: reduce availability in STAAH so no channel sells these nights, then tick Done in STAAH on Reservations" : "cancelled or moved in AVOS: open these nights again in STAAH, then tick Done in STAAH on Reservations", "sales", r.created_at, "#resv", now));
@@ -65,7 +69,8 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
        FROM bookings b JOIN guests g ON g.id = b.guest_id WHERE b.property_id = ? AND b.status = 'checked_in' AND b.check_out <= ? ORDER BY b.check_out`, p.id, today)) {
     const due = r.gross_paise - r.paid;
     if (r.check_out < today) out.push(item("overstay", `overstay:${r.id}`, `${r.name} was due out ${r.check_out} · still checked in`, due > 0 ? `balance ₹${(due / 100).toLocaleString("en-IN")}` : null, "property", localIso(r.check_out, "11:00"), "#desk", now));
-    else if (due > 0) out.push(item("departure", `departure:${r.id}`, `${r.name} leaves today · balance ₹${(due / 100).toLocaleString("en-IN")} to collect`, null, "property", localIso(r.check_out, "08:00"), "#desk", now));
+    // House rule: check-in from 14:00, check-out by 11:00. A balance is due by check-out: from 07:00, 4 h to collect.
+    else if (due > 0) out.push(item("departure", `departure:${r.id}`, `${r.name} leaves today · balance ₹${(due / 100).toLocaleString("en-IN")} to collect`, null, "property", localIso(r.check_out, "07:00"), "#desk", now));
   }
   // A stay that ended with money still owed (guest pays us: direct and pay-at-property) stays on the desk until
   // collected; past its tolerance it goes to the owner like any other desk item.
@@ -106,8 +111,8 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
        WHERE b.property_id = ? AND ch.collection_type = 'channel_collect' AND b.status = 'checked_out'
          AND b.id NOT IN (SELECT si.booking_id FROM settlement_items si JOIN settlements s ON s.id = si.settlement_id WHERE s.status = 'settled') ORDER BY b.check_out`, p.id))
     out.push(item("payout", `payout:${r.id}`, `${r.channel} payout for ${r.name} not settled`, `stay ended ${r.check_out} · ₹${(r.gross_paise / 100).toLocaleString("en-IN")} gross`, "revenue", r.checked_out_at ?? localIso(r.check_out, "11:00"), "#payouts", now));
-  for (const r of await all<any>(db, "SELECT id, on_date, description, amount_paise FROM bank_statement_lines WHERE property_id = ? AND status IN ('unmatched','proposed') ORDER BY on_date", p.id))
-    out.push(item("bank", `bank:${r.id}`, `Bank line ${r.on_date} · ₹${(Math.abs(r.amount_paise) / 100).toLocaleString("en-IN")} ${r.amount_paise < 0 ? "out" : "in"} not reconciled`, r.description, "revenue", localIso(r.on_date, "18:00"), "#recon", now));
+  for (const r of await all<any>(db, "SELECT id, on_date, description, amount_paise, reason FROM bank_statement_lines WHERE property_id = ? AND status IN ('unmatched','proposed') ORDER BY on_date", p.id))
+    out.push(item("bank", `bank:${r.id}`, `Bank line ${r.on_date} · ₹${(Math.abs(r.amount_paise) / 100).toLocaleString("en-IN")} ${r.amount_paise < 0 ? "out" : "in"} not reconciled`, r.reason ? `${r.description} · ${r.reason}` : r.description, r.amount_paise < 0 ? "owner" : "revenue", localIso(r.on_date, "18:00"), "#recon", now));
   // Revenue: a live booking taxed on a slab that does not match the price charged (made before the slab followed the price).
   {
     const pol = gstPolicy(p);
@@ -141,8 +146,14 @@ export async function allWorkItems(db: D1Database, p: PropertyRow, now = nowIso(
   const prev = previousPeriod(periodOf(today));
   const lock: any = (await all<any>(db, "SELECT status FROM period_locks WHERE property_id = ? AND period = ?", p.id, prev))[0];
   const cur = periodOf(today);
-  if (!lock || !["locked", "filed"].includes(lock.status)) { if (today >= `${cur}-05`) out.push(item("lock", `lock:${prev}`, `Lock ${prev} · the month is still ${lock?.status ?? "open"}`, "pre-close, then lock, so the books stop moving", "accountant", localIso(`${cur}-05`, "09:00"), "#close", now)); }
-  else if (lock.status === "locked" && today >= `${cur}-15`) out.push(item("file", `file:${prev}`, `File GST for ${prev}`, "the sheet is ready under GST filing sheet", "accountant", localIso(`${cur}-15`, "09:00"), "#gst", now));
+  // While the month is open the next step is the revenue desk's pre-close; only a pre-cleared month is the accountant's to lock.
+  if (!lock || !["locked", "filed"].includes(lock.status)) {
+    const precleared = lock?.status === "precleared";
+    if (today >= `${cur}-05`) out.push(item("lock", `lock:${prev}`, precleared ? `Lock ${prev} · pre-close done, ready to lock` : `Pre-close ${prev} · then the accountant locks it`,
+      precleared ? "lock the month so the books stop moving" : "clear or carry the checks, then hand the month to the accountant", precleared ? "accountant" : "revenue", localIso(`${cur}-05`, "09:00"),
+      precleared ? `#close?period=${prev}` : `#revdash?period=${prev}`, now));
+  }
+  else if (lock.status === "locked" && today >= `${cur}-15`) out.push(item("file", `file:${prev}`, `File GST for ${prev}`, "the sheet is ready under GST filing sheet", "accountant", localIso(`${cur}-15`, "09:00"), `#gst?period=${prev}`, now));
   return out;
 }
 
@@ -156,7 +167,10 @@ export async function queueForRole(db: D1Database, p: PropertyRow, role: string,
   const raised = items.filter((i) => i.owner_role !== role && (i.escalated_to === role || (role === "owner" && i.overdue)));
   const order = (a: WorkItem, b: WorkItem) => Number(b.overdue) - Number(a.overdue) || b.waited_hours - a.waited_hours;
   mine.sort(order); raised.sort(order);
-  return { items: mine, raised, overdue: mine.filter((i) => i.overdue).length, tolerance_hours: TOLERANCE };
+  // The owner's team view: how much is on each desk, and how much of it is overdue.
+  const desks: Record<string, { open: number; overdue: number }> = {};
+  if (role === "owner") for (const i of items) { const d = (desks[i.owner_role] ??= { open: 0, overdue: 0 }); d.open++; if (i.overdue) d.overdue++; }
+  return { items: mine, raised, overdue: mine.filter((i) => i.overdue).length, to_clear: mine.length + raised.filter((i) => i.escalated_to === role).length, desks, tolerance_hours: TOLERANCE };
 }
 
 /** Cron: raise newly overdue items once to the next role; close the record when an item stops waiting. */
@@ -167,13 +181,23 @@ export async function runEscalations(env: Env, p: PropertyRow, now = nowIso()) {
   const present = new Set(items.map((i) => i.key));
   const b = new Batch(env.DB, null);
   let raised = 0, cleared = 0;
+  const newlyRaised: Record<string, WorkItem[]> = {};
   for (const it of items) {
     const to = ESCALATE_TO[it.owner_role];
     if (!it.overdue || !to || openKeys.has(it.key) || (env.WORK_QUEUE_LIVE_SINCE && it.since < env.WORK_QUEUE_LIVE_SINCE)) continue;
     b.add("INSERT INTO work_escalations (property_id, item_key, kind, title, owner_role, escalated_to, since, escalated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(property_id, item_key) DO UPDATE SET cleared_at = NULL, escalated_to = excluded.escalated_to, escalated_at = excluded.escalated_at, since = excluded.since",
       p.id, it.key, it.kind, it.title, it.owner_role, to, it.since, now);
-    await notifyRole(b, p.id, to, "work_overdue", `Overdue with ${it.owner_role} for ${Math.round(it.waited_hours)} h: ${it.title}`, { kind: "work", id: it.key });
+    (newlyRaised[to] ??= []).push(it);
     raised++;
+  }
+  // One line per desk, at most once in 20 hours: the list itself is on My work. (One notification per item buried the
+  // revenue desk under 182 unread in December.)
+  const dayAgo = new Date(Date.parse(now) - 20 * 3_600_000).toISOString().replace("T", " ").slice(0, 19);
+  for (const [to, list] of Object.entries(newlyRaised)) {
+    const sent = await one(env.DB, "SELECT 1 FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.property_id = ? AND u.role = ? AND n.kind = 'work_overdue' AND n.created_at >= ?", p.id, to, dayAgo);
+    if (sent) continue;
+    const who = [...new Set(list.map((i) => i.owner_role))].join(", ");
+    await notifyRole(b, p.id, to, "work_overdue", `${list.length} item${list.length > 1 ? "s" : ""} went overdue with ${who}: ${list[0].title}${list.length > 1 ? ` and ${list.length - 1} more` : ""}. See My work.`, { kind: "work", id: "raised" });
   }
   for (const e of open) if (!present.has(e.item_key)) { b.add("UPDATE work_escalations SET cleared_at = ? WHERE property_id = ? AND item_key = ?", now, p.id, e.item_key); cleared++; }
   if (b.size) await b.run();

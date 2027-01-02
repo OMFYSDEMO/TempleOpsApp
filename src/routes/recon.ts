@@ -2,6 +2,7 @@ import { newRouter, requireCap, body, str, optStr, oneOf } from "../app";
 import { Batch, HttpError, all, one, id, assertPeriodOpen } from "../db";
 import { nowIso, todayIn, addDays } from "../domain/dates";
 import { parseStatement, proposeMatch, type Candidate, type StatementLine } from "../domain/recon";
+import { autoMatchOpenLines } from "../services/bankmatch";
 
 const r = newRouter();
 r.use("*", requireCap("recon"));
@@ -143,12 +144,31 @@ r.post("/:id/match", async (c) => {
   if (l.status === "matched") throw new HttpError(409, "already matched");
   const x = await body(c);
   const kind = oneOf(x.kind, "kind", ["payment", "transfer", "settlement", "expense"] as const);
-  const target = str(x.id, "id");
+  const typed = str(x.id, "id").trim();
+  // The desk may type the record's id or its reference (UTR, UPI number, payout ref). Either way it must be a real
+  // record of that kind; staff typed "payment" into the id box and the line looked matched to nothing.
+  const TABLE = { payment: ["payments", "received_on"], transfer: ["transfers", "on_date"], settlement: ["settlements", "payout_on"], expense: ["expenses", "on_date"] } as const;
+  const [table] = TABLE[kind];
+  const hits = await all<{ id: string; amount: number }>(c.env.DB, `SELECT id, ${kind === "settlement" ? "COALESCE(received_paise, expected_paise)" : "amount_paise"} AS amount FROM ${table}
+     WHERE property_id = ? AND (id = ? OR ${kind === "settlement" ? "payout_ref" : "reference"} LIKE ?) ${kind === "payment" ? "AND status != 'void'" : kind === "settlement" ? "" : "AND voided_at IS NULL"} LIMIT 5`, p.id, typed, `%${typed}%`);
+  if (hits.length === 0) throw new HttpError(400, `no ${kind} with id or reference "${typed}"`);
+  const byId = hits.filter((h) => h.id === typed);
+  const pool = byId.length ? byId : hits;
+  const exact = pool.filter((h) => Math.abs(h.amount) === Math.abs(l.amount_paise));
+  if (exact.length !== 1) throw new HttpError(400, exact.length > 1 ? `"${typed}" matches ${exact.length} ${kind}s of that amount; use the record id` : `that ${kind} is ${Math.abs(pool[0].amount) / 100}, the bank line ${Math.abs(l.amount_paise) / 100}`);
+  const target = exact[0].id;
   const b = new Batch(c.env.DB, actor);
   b.add("UPDATE bank_statement_lines SET status = 'proposed', tier = 0, match_kind = ?, match_id = ?, match_json = ? WHERE id = ?", kind, target, JSON.stringify({ label: "manual", manual: true }), l.id);
   b.audit("recon.manual_match", "bank_line", l.id, { status: l.status }, { kind, id: target });
   await b.run();
-  return c.json({ ok: true, next: "accept" });
+  return c.json({ ok: true, id: target, next: "accept" });
+});
+
+/** Match now: run the automatic matcher over every open line (it also runs every few minutes). */
+r.post("/auto", async (c) => {
+  const p = c.get("property"); const actor = c.get("actor");
+  const tally = await autoMatchOpenLines(c.env.DB, p, actor);
+  return c.json({ ok: true, ...tally });
 });
 
 r.post("/:id/carry", async (c) => {
@@ -169,7 +189,11 @@ r.post("/:id/unmatch", async (c) => {
   if (!l) throw new HttpError(404, "line not found");
   await assertPeriodOpen(c.env.DB, p.id, l.on_date);
   const b = new Batch(c.env.DB, actor);
-  if (l.match_kind === "payment" && l.match_id) b.add("UPDATE payments SET status = 'confirmed' WHERE id = ? AND status = 'matched'", l.match_id);
+  // What the matcher recorded by itself goes with the match: unmatching an auto-recorded payment or expense voids it.
+  const auto = l.match_json ? JSON.parse(l.match_json).auto_created : null;
+  if (auto === "payment" && l.match_id) { b.add("UPDATE payments SET status = 'void', voided_at = ?, void_reason = 'auto-recorded from a bank line, unmatched' WHERE id = ?", nowIso(), l.match_id); b.audit("payment.void", "payment", l.match_id, null, { reason: "auto-recorded from bank line, unmatched", bank_line: l.id }); }
+  else if (auto === "expense" && l.match_id) { b.add("UPDATE expenses SET voided_at = ?, void_reason = 'auto-recorded from a bank line, unmatched' WHERE id = ?", nowIso(), l.match_id); b.audit("expense.void", "expense", l.match_id, null, { reason: "auto-recorded from bank line, unmatched", bank_line: l.id }); }
+  else if (l.match_kind === "payment" && l.match_id) b.add("UPDATE payments SET status = 'confirmed' WHERE id = ? AND status = 'matched'", l.match_id);
   b.add("UPDATE bank_statement_lines SET status = 'unmatched', tier = NULL, match_kind = NULL, match_id = NULL, match_json = NULL, matched_by = NULL, matched_at = NULL WHERE id = ?", l.id);
   b.audit("recon.unmatch", "bank_line", l.id, { status: l.status, kind: l.match_kind, id: l.match_id }, { status: "unmatched" });
   await b.run();
