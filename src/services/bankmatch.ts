@@ -52,8 +52,10 @@ export async function autoMatchLine(db: D1Database, p: PropertyRow, actor: Actor
   if (prior?.manual) return "none"; // a person chose this pairing: leave it for them to accept
   if (await periodLocked(db, p.id, line.on_date)) return "none";
   const cands = await candidatesFor(db, p.id, line.account_id, addDays(line.on_date, -WINDOW_DAYS), addDays(line.on_date, WINDOW_DAYS));
-  // Records another open line already points at are not offered twice.
-  const taken = new Set((await all<{ k: string }>(db, "SELECT match_kind || ':' || match_id AS k FROM bank_statement_lines WHERE property_id = ? AND id != ? AND match_id IS NOT NULL AND status IN ('proposed','matched')", p.id, line.id)).map((r) => r.k));
+  // Records another line is matched to, or that a person paired by hand, are not offered twice. A guessed proposal
+  // on another line does not hold its record: two payouts once crossed (each line proposed the other's payout, so
+  // neither could take its own, reference and all).
+  const taken = new Set((await all<{ k: string }>(db, "SELECT match_kind || ':' || match_id AS k FROM bank_statement_lines WHERE property_id = ? AND id != ? AND match_id IS NOT NULL AND (status = 'matched' OR (status = 'proposed' AND json_extract(match_json, '$.manual') = 1))", p.id, line.id)).map((r) => r.k));
   const free = cands.filter((c) => !taken.has(`${c.kind}:${c.id}`));
   const proposal = proposeMatch({ on_date: line.on_date, description: line.description, amount_paise: line.amount_paise, reference: line.reference, line_hash: "" }, free, { feeBp: p.recon_fee_tolerance_bp, subsetBp: p.recon_subset_tolerance_bp });
   const b = new Batch(db, actor);
@@ -64,6 +66,7 @@ export async function autoMatchLine(db: D1Database, p: PropertyRow, actor: Actor
     if (certain) {
       if (proposal.kind === "payment") b.add("UPDATE payments SET status = 'matched' WHERE id = ? AND status IN ('recorded','confirmed')", proposal.id);
       if (proposal.kind === "settlement") b.add("UPDATE settlements SET received_paise = ?, variance_paise = ? - expected_paise WHERE id = ? AND status = 'settled' AND received_paise IS NULL", line.amount_paise, line.amount_paise, proposal.id);
+      b.add("UPDATE bank_statement_lines SET status = 'unmatched', tier = NULL, match_kind = NULL, match_id = NULL, match_json = NULL WHERE property_id = ? AND id != ? AND status = 'proposed' AND match_kind = ? AND match_id = ?", p.id, line.id, proposal.kind, proposal.id);
       b.add("UPDATE bank_statement_lines SET status = 'matched', tier = ?, match_kind = ?, match_id = ?, match_json = ?, reason = NULL, matched_by = ?, matched_at = ? WHERE id = ? AND status IN ('unmatched','proposed')",
         proposal.tier, proposal.kind, proposal.id, json, actor.id, now, line.id);
       b.audit("recon.auto_match", "bank_line", line.id, { status: line.status }, { status: "matched", tier: proposal.tier, kind: proposal.kind, id: proposal.id });

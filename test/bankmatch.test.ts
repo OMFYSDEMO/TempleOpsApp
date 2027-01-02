@@ -97,4 +97,20 @@ describe("Bank auto-match", () => {
     expect(me.to_clear).toBe(rev.to_clear);
     expect(me.to_clear).toBeGreaterThan(0);
   });
+
+  it("a wrong guess on one line does not stop another line taking its record by reference", async () => {
+    await sql("UPDATE money_accounts SET account_no = '3390' WHERE id = 'acc_bank'");
+    const e1 = await ok("shaji", "POST", "/api/expenses", { category: "repairs", amount_paise: 4440000, account_id: "acc_bank", description: "Payee A", reference: "REFAAA111", on_date: today() });
+    const e2 = await ok("shaji", "POST", "/api/expenses", { category: "repairs", amount_paise: 4440100, account_id: "acc_bank", description: "Payee B", reference: "REFBBB222", on_date: today() });
+    const [x1, x2] = [e1.id ?? (await sql("SELECT id FROM expenses WHERE reference='REFAAA111'"))[0].id, e2.id ?? (await sql("SELECT id FROM expenses WHERE reference='REFBBB222'"))[0].id];
+    await ok("shaji", "POST", "/api/recon/paste", { account_id: "acc_bank", text: `${dmy()}\tNEFT PAYEE A REFAAA111\t44400.00\t\n${dmy()}\tNEFT PAYEE B REFBBB222\t44401.00\t` });
+    const [a] = await sql("SELECT id FROM bank_statement_lines WHERE description LIKE '%REFAAA111%'");
+    const [bl] = await sql("SELECT id FROM bank_statement_lines WHERE description LIKE '%REFBBB222%'");
+    // Cross them, as an old guess would.
+    await sql("UPDATE bank_statement_lines SET status='proposed', tier=4, match_kind='expense', match_id=?, match_json='{}' WHERE id=?", x2, a.id);
+    await sql("UPDATE bank_statement_lines SET status='proposed', tier=4, match_kind='expense', match_id=?, match_json='{}' WHERE id=?", x1, bl.id);
+    await ok("shaji", "POST", "/api/recon/auto");
+    expect((await sql("SELECT status, match_id FROM bank_statement_lines WHERE id = ?", a.id))[0]).toMatchObject({ status: "matched", match_id: x1 });
+    expect((await sql("SELECT status, match_id FROM bank_statement_lines WHERE id = ?", bl.id))[0]).toMatchObject({ status: "matched", match_id: x2 });
+  });
 });
