@@ -177,6 +177,22 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
 
   const b = new Batch(db, actor);
   const guestId = await findOrCreateGuest(b, property.id, input.guest);
+  // Who is credited with the sale (Sales salary). A person booking it: that person. A booking AVOS made itself from
+  // an email (website, STAAH): the salesperson whose lead this guest was, else nobody, so the owner decides on the
+  // Sales salary screen. It used to be the automation's own user (the owner), so those stays earned no one anything.
+  let salespersonId: string | null = input.salespersonId ?? null;
+  if (input.salespersonId === undefined) {
+    if (actor?.via !== "automation") salespersonId = actor?.id ?? null;
+    else {
+      const digits = String(input.guest.phone ?? "").replace(/\D/g, "").slice(-10);
+      const email = String(input.guest.email ?? "").trim().toLowerCase();
+      const lead = await b.db.prepare(`SELECT l.assigned_to FROM leads l JOIN users u ON u.id = l.assigned_to AND u.role = 'sales' LEFT JOIN guests g ON g.id = l.guest_id
+          WHERE l.property_id = ? AND l.created_at >= datetime('now', '-120 days')
+            AND (l.guest_id = ? OR (length(?) = 10 AND substr(g.phone, -10) = ?) OR (? != '' AND lower(g.email) = ?))
+          ORDER BY l.created_at DESC LIMIT 1`).bind(property.id, guestId, digits, digits, email, email).first<{ assigned_to: string }>();
+      salespersonId = lead?.assigned_to ?? null;
+    }
+  }
   const bid = id("bkg");
   const now = nowIso();
   const status = auto ? "approved" : "provisional";
@@ -186,7 +202,7 @@ export async function createBooking(db: D1Database, actor: Actor | null, propert
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     bid, property.id, guestId, channel.id, input.externalRef ?? null, status, input.checkIn, input.checkOut, nights, input.adults ?? 2, input.children ?? 0,
     roomTotal, gst, roomTotal + gst, worst, auto ? "auto_on_tariff" : "manual", auto ? (actor?.id ?? null) : null, auto ? now : null,
-    input.salespersonId ?? actor?.id ?? null, input.leadId ?? null, input.inboxItemId ?? null, input.checkOut, input.notes ?? null, actor?.id ?? null, comp ? 1 : 0, compReason, segment);
+    salespersonId, input.leadId ?? null, input.inboxItemId ?? null, input.checkOut, input.notes ?? null, actor?.id ?? null, comp ? 1 : 0, compReason, segment);
   for (const l of lines) {
     b.add("INSERT INTO booking_rooms (id, booking_id, room_id, nightly_rate_paise, tariff_rate_paise, gst_rate_bp, nights, room_total_paise, gst_paise) VALUES (?,?,?,?,?,?,?,?,?)",
       id("brm"), bid, l.roomId, l.nightlyRatePaise, l.tariffRatePaise, l.gstRateBp, l.nights, l.roomTotalPaise, l.gstPaise);
