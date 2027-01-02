@@ -35,6 +35,7 @@ export function Salary({ me }: { me: Me; refs: Ref }) {
         <Row label={<>Base salary{owner && <> <a href="#" onClick={async (e: any) => { e.preventDefault(); const v = prompt(`Base salary for ${s.name} (₹). Leave empty to use the plan's ${inr(pl.base_paise)}.`, s.own_base ? rupees(s.base_paise) : ""); if (v === null) return; await run(async () => { await api("PUT", `/salary/base/${s.user_id}`, { base_paise: v.trim() === "" ? null : toPaise(v) }); await q.reload(); }, "Base saved"); }}>change</a></>}</>} value={inr(s.base_paise)} />
         {s.lines.length === 0 ? <Row label="Commission" value={inr(0)} /> : s.lines.map((l: any, i: number) => <Row key={i} label={`Commission ${pct(l.bp)} on ${inr(l.on_paise)}${pl.mode === "tiered" ? ` (${band(l.from_paise, l.upto_paise)})` : ""}`} value={inr(l.commission_paise)} />)}
         <Row strong label="Salary" value={inr(s.total_paise)} />
+        <div className="actions end"><a className="btn small" href={`/api/salary/statement?period=${period}&user_id=${s.user_id}`} target="_blank" rel="noopener">Commission statement</a></div>
         {s.due_paise > 0 && <div className="note amb" style={{ marginTop: "8px" }}>{inr(s.due_paise)} is still due on these stays. It earns no commission until it is collected; recheck this month once it is.</div>}
       </div>
     </Card>)}

@@ -3,6 +3,8 @@ import { Batch, HttpError, all, one, assertPeriodOpen } from "../db";
 import { todayIn, periodRange } from "../domain/dates";
 import { commission, checkSlabs, type Slab, type SlabMode } from "../domain/salary";
 import type { Actor } from "../auth";
+import type { PropertyRow } from "../db";
+import { statementHtml } from "../services/commissionStatement";
 
 /**
  * Sales salary: base + commission in slabs on the month's direct sales. A sale counts when the stay is completed and
@@ -37,18 +39,16 @@ function stayLine(x: any) {
     bill_paise: x.gross_paise, room_paise: x.room_total_paise, collected_paise: collected, due_paise: x.gross_paise - collected, commission_base_paise: earns };
 }
 
-r.get("/", async (c) => {
-  const p = c.get("property"); const actor = c.get("actor");
-  const period = c.req.query("period") ?? todayIn(p.timezone).slice(0, 7);
+async function month(db: D1Database, p: PropertyRow, actor: Actor, period: string) {
   if (!/^\d{4}-\d{2}$/.test(period)) throw new HttpError(400, "period must be YYYY-MM");
   const { from, to } = periodRange(period);
-  const pl = await plan(c.env.DB, p.id);
-  const all_ = (await all<any>(c.env.DB, COMPLETED, p.id, from, to)).map(stayLine);
+  const pl = await plan(db, p.id);
+  const all_ = (await all<any>(db, COMPLETED, p.id, from, to)).map(stayLine);
   // Left out by the owner (paid in an earlier month's commission, a website booking): listed, never counted.
   const leftOut = seesAll(actor) ? all_.filter((s) => s.left_out) : [];
   const stays = all_.filter((s) => !s.left_out);
   const ids = [...new Set(stays.map((s) => s.salesperson_id).filter(Boolean))];
-  const people = await all<any>(c.env.DB, `SELECT id, name, base_salary_paise FROM users WHERE property_id = ? AND role = 'sales' AND (active = 1 OR id IN (${ids.map(() => "?").join(",") || "NULL"})) ORDER BY name`, p.id, ...ids);
+  const people = await all<any>(db, `SELECT id, name, base_salary_paise FROM users WHERE property_id = ? AND role = 'sales' AND (active = 1 OR id IN (${ids.map(() => "?").join(",") || "NULL"})) ORDER BY name`, p.id, ...ids);
   const sum = (xs: any[], k: string) => xs.reduce((a, s) => a + s[k], 0);
   const staff = people.filter((u) => seesAll(actor) || u.id === actor.id).map((u) => {
     const mine = stays.filter((s) => s.salesperson_id === u.id);
@@ -66,9 +66,27 @@ r.get("/", async (c) => {
   const isSales = (id: string | null) => !!id && people.some((u) => u.id === id);
   const unassigned = seesAll(actor) ? stays.filter((s) => !isSales(s.salesperson_id)).map((s) => ({ ...s, credited_to: s.salesperson_id ? "not in sales" : null })) : [];
   const others: any[] = [];
-  return c.json({ period, plan: pl, staff, unassigned, left_out: leftOut, credited_to_others_paise: sum(others, "commission_base_paise"),
+  return ({ period, plan: pl, staff, unassigned, left_out: leftOut, credited_to_others_paise: sum(others, "commission_base_paise"),
     totals: seesAll(actor) ? { bill_paise: sum(stays, "bill_paise"), collected_paise: sum(stays, "collected_paise"), due_paise: sum(stays, "due_paise"), salaries_paise: sum(staff, "total_paise") } : null,
     salespeople: seesAll(actor) ? people.map((u) => ({ id: u.id, name: u.name })) : [] });
+}
+
+r.get("/", async (c) => {
+  const p = c.get("property");
+  return c.json(await month(c.env.DB, p, c.get("actor"), c.req.query("period") ?? todayIn(p.timezone).slice(0, 7)));
+});
+
+/** The branded commission statement for one salesperson and month: printable, or saved as a PDF from the browser. */
+r.get("/statement", async (c) => {
+  const p = c.get("property"); const actor = c.get("actor");
+  const period = c.req.query("period") ?? todayIn(p.timezone).slice(0, 7);
+  const userId = c.req.query("user_id") ?? actor.id;
+  if (!seesAll(actor) && userId !== actor.id) throw new HttpError(403, "your own statement only");
+  const d = await month(c.env.DB, p, actor, period);
+  const s = d.staff.find((x: any) => x.user_id === userId);
+  if (!s) throw new HttpError(404, "no salary for that person in that month");
+  const prop = await one<any>(c.env.DB, "SELECT name, legal_name, address, gstin FROM properties WHERE id = ?", p.id);
+  return c.html(statementHtml({ property: prop, period, plan: d.plan, s, today: todayIn(p.timezone) }));
 });
 
 /** The owner sets the base and the slabs. */

@@ -79,6 +79,13 @@ describe("Sales salary", () => {
     expect((await api("trupti", "POST", "/api/salary/credit", { booking_id: half.id, leave_out: null })).status).toBe(403);
     await ok("shaji", "POST", "/api/salary/credit", { booking_id: half.id, leave_out: null });
     expect((await ok("shaji", "GET", `/api/salary?period=${period}`)).left_out).toEqual([]);
+    // The branded statement: the owner and the revenue desk can print anyone's; a salesperson only their own.
+    const st = await api("shaji", "GET", `/api/salary/statement?period=${period}&user_id=${prachi.id}`);
+    expect(st.status).toBe(200); expect(st.json.raw).toMatch(/Sales Commission Statement/); expect(st.json.raw).toMatch(/Prachi/);
+    expect((await api("trupti", "GET", `/api/salary/statement?period=${period}&user_id=${prachi.id}`)).status).toBe(200);
+    expect((await api("prachi", "GET", `/api/salary/statement?period=${period}`)).status).toBe(200);
+    expect((await api("prachi", "GET", `/api/salary/statement?period=${period}&user_id=usr_shaji`)).status).toBe(403);
+    expect((await api("sindhu", "GET", `/api/salary/statement?period=${period}&user_id=${prachi.id}`)).status).toBe(403);
     // The revenue desk sees every salesperson's pay, and changes nothing.
     const rev = await ok("trupti", "GET", `/api/salary?period=${period}`);
     expect(rev.staff.map((x: any) => x.name)).toContain("Prachi");
