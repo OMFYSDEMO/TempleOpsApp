@@ -1,3 +1,4 @@
+import { autoMatchLine } from "./bankmatch";
 import type { Actor } from "../auth";
 import { Batch, HttpError, all, one, id, type PropertyRow } from "../db";
 import { nowIso, todayIn } from "../domain/dates";
@@ -74,7 +75,7 @@ async function twinAlertLine(db: D1Database, propertyId: string, accountId: stri
     propertyId, accountId, String(d.on_date), signed, Number(d.balance_paise), String(d.at_time).slice(0, 5), d.reference ?? null);
 }
 
-async function automationActor(db: D1Database, propertyId: string): Promise<Actor | null> {
+export async function automationActor(db: D1Database, propertyId: string): Promise<Actor | null> {
   const u = await one<{ id: string; name: string }>(db, "SELECT id, name FROM users WHERE property_id = ? AND active = 1 ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'sales' THEN 1 ELSE 2 END, id LIMIT 1", propertyId);
   return u ? { id: u.id, property_id: propertyId, email: "inbox-automation", name: "Inbox automation", role: "owner", via: "automation" } : null;
 }
@@ -406,6 +407,9 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       b.add("UPDATE inbox_items SET status = 'approved', auto_applied = 1, auto_note = ?, external_ref = ? WHERE id = ?", proposal ? `statement line proposed: ${proposal.label}` : "statement line recorded, nothing matched yet", d.reference ?? null, item.id);
       b.audit("inbox.auto_bank", "inbox_item", item.id, { status: "routed" }, { status: "approved", line_id: lid, amount_paise: signed, proposal: proposal?.kind ?? null });
       await b.run();
+      // Close it now if the answer is certain (a guest's exact balance, the one entry of that amount, the reference).
+      const fresh = await one<any>(db, "SELECT id, account_id, on_date, description, amount_paise, reference, status, match_kind, match_id, match_json, created_at, reason FROM bank_statement_lines WHERE id = ?", lid);
+      if (fresh) { try { await autoMatchLine(db, property, actor, fresh); } catch (e) { console.error("bank auto-match on alert failed", lid, e); } }
       return { applied: true, what: "statement line", id: lid };
     }
     if (item.kind === "payment_request") {

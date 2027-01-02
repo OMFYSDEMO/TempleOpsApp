@@ -34,7 +34,9 @@ describe("Work queue", () => {
     await runCron(env as any); // a second pass raises nothing new
     const rows = await sql("SELECT * FROM work_escalations WHERE item_key = ?", `inbox:${inbox.id}`);
     expect(rows.length).toBe(1); expect(rows[0].escalated_to).toBe("revenue"); expect(rows[0].cleared_at).toBeNull();
-    expect((await sql("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'work_overdue' AND ref_id = ?", `inbox:${inbox.id}`))[0].n).toBe(1);
+    // One digest line per desk (not one per item), and not again within the day.
+    const digest = await sql("SELECT message FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.kind = 'work_overdue' AND u.role = 'revenue'");
+    expect(digest.length).toBe(1); expect(digest[0].message).toMatch(/went overdue with sales/);
     const revenue = await ok("trupti", "GET", "/api/work");
     expect(revenue.raised.find((i: any) => i.key === `inbox:${inbox.id}`)).toBeTruthy();
     const owner = await ok("shaji", "GET", "/api/work");

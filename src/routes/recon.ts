@@ -2,6 +2,7 @@ import { newRouter, requireCap, body, str, optStr, oneOf } from "../app";
 import { Batch, HttpError, all, one, id, assertPeriodOpen } from "../db";
 import { nowIso, todayIn, addDays } from "../domain/dates";
 import { parseStatement, proposeMatch, type Candidate, type StatementLine } from "../domain/recon";
+import { autoMatchOpenLines } from "../services/bankmatch";
 
 const r = newRouter();
 r.use("*", requireCap("recon"));
@@ -163,6 +164,13 @@ r.post("/:id/match", async (c) => {
   return c.json({ ok: true, id: target, next: "accept" });
 });
 
+/** Match now: run the automatic matcher over every open line (it also runs every few minutes). */
+r.post("/auto", async (c) => {
+  const p = c.get("property"); const actor = c.get("actor");
+  const tally = await autoMatchOpenLines(c.env.DB, p, actor);
+  return c.json({ ok: true, ...tally });
+});
+
 r.post("/:id/carry", async (c) => {
   const p = c.get("property"); const actor = c.get("actor");
   const l: any = await one(c.env.DB, "SELECT * FROM bank_statement_lines WHERE id = ? AND property_id = ?", c.req.param("id"), p.id);
@@ -181,7 +189,11 @@ r.post("/:id/unmatch", async (c) => {
   if (!l) throw new HttpError(404, "line not found");
   await assertPeriodOpen(c.env.DB, p.id, l.on_date);
   const b = new Batch(c.env.DB, actor);
-  if (l.match_kind === "payment" && l.match_id) b.add("UPDATE payments SET status = 'confirmed' WHERE id = ? AND status = 'matched'", l.match_id);
+  // What the matcher recorded by itself goes with the match: unmatching an auto-recorded payment or expense voids it.
+  const auto = l.match_json ? JSON.parse(l.match_json).auto_created : null;
+  if (auto === "payment" && l.match_id) { b.add("UPDATE payments SET status = 'void', voided_at = ?, void_reason = 'auto-recorded from a bank line, unmatched' WHERE id = ?", nowIso(), l.match_id); b.audit("payment.void", "payment", l.match_id, null, { reason: "auto-recorded from bank line, unmatched", bank_line: l.id }); }
+  else if (auto === "expense" && l.match_id) { b.add("UPDATE expenses SET voided_at = ?, void_reason = 'auto-recorded from a bank line, unmatched' WHERE id = ?", nowIso(), l.match_id); b.audit("expense.void", "expense", l.match_id, null, { reason: "auto-recorded from bank line, unmatched", bank_line: l.id }); }
+  else if (l.match_kind === "payment" && l.match_id) b.add("UPDATE payments SET status = 'confirmed' WHERE id = ? AND status = 'matched'", l.match_id);
   b.add("UPDATE bank_statement_lines SET status = 'unmatched', tier = NULL, match_kind = NULL, match_id = NULL, match_json = NULL, matched_by = NULL, matched_at = NULL WHERE id = ?", l.id);
   b.audit("recon.unmatch", "bank_line", l.id, { status: l.status, kind: l.match_kind, id: l.match_id }, { status: "unmatched" });
   await b.run();

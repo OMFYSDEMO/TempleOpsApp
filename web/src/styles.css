@@ -380,3 +380,10 @@ table.t .pills { display: flex; gap: 4px; flex-wrap: wrap; }
 .tasknotes { margin: 4px 0 10px; padding: 10px 12px; border-radius: 12px; background: var(--paper); font-size: .9333rem; }
 .tasknotes .pre { line-height: 1.55; }
 .noteinput { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--field-line); background: var(--card); color: var(--ink); font: inherit; }
+
+/* To clear today: the one count that has to reach zero (red while anything is on you). */
+.topbar .toclear { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px; font-size: .8rem; font-weight: 650; text-decoration: none; background: var(--okbg); color: var(--ok); white-space: nowrap; }
+.topbar .toclear.has { background: var(--bad); color: #fff; }
+.topbar .toclear b { font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) { .topbar .toclear span { display: none; } .topbar .toclear:not(.has) span { display: inline; } }
+.side .item .navcount { margin-left: auto; background: var(--bad); color: #fff; border-radius: 10px; padding: 0 6px; font-size: .72rem; line-height: 17px; font-weight: 650; }

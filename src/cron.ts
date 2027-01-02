@@ -8,6 +8,8 @@ import { runEscalations } from "./services/work";
 import { runIdArchive } from "./services/drive";
 import { runAutoInvoices } from "./services/invoices";
 import { runTomorrowBrief } from "./services/brief";
+import { autoMatchOpenLines } from "./services/bankmatch";
+import { automationActor } from "./services/inboxAuto";
 
 /**
  * Every few minutes: release expired holds and quotes, nudge the salesperson at 15 minutes,
@@ -64,6 +66,10 @@ export async function runCron(env: Env) {
     try { await runAutoInvoices(env.DB, p, now); } catch (e) { console.error("auto invoices failed", p.id, e); }
     // Front desk: from 6 PM, tomorrow's arrivals and departures are ready to prepare the rooms (once a day).
     try { await runTomorrowBrief(env.DB, p, b); } catch (e) { console.error("tomorrow brief failed", p.id, e); }
+    // Bank lines still open: the entry often comes after the alert, so try again (certain matches only).
+    try { const bot = await automationActor(env.DB, p.id); if (bot) await autoMatchOpenLines(env.DB, p, bot, now); } catch (e) { console.error("bank auto-match failed", p.id, e); }
+    // Notifications are news, not a to-do list (that is My work): a day old, they are read.
+    b.add("UPDATE notifications SET read_at = ? WHERE property_id = ? AND read_at IS NULL AND created_at < ?", now, p.id, new Date(Date.parse(now) - 86_400_000).toISOString().replace("T", " ").slice(0, 19));
     // Work queue: raise what has waited past its tolerance to the next role, once.
     try { await runEscalations(env, p, now); } catch (e) { console.error("work escalation failed", p.id, e); }
     if (b.size) await b.run();
