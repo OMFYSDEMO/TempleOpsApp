@@ -57,8 +57,12 @@ r.get("/", async (c) => {
       ...com, total_paise: base + com.commission_paise };
   });
   // Completed direct stays nobody is credited with (website bookings, older entries): the owner credits them or leaves them out.
-  const unassigned = seesAll(actor) ? stays.filter((s) => !s.salesperson_id) : [];
-  const others = seesAll(actor) ? stays.filter((s) => s.salesperson_id && !people.some((u) => u.id === s.salesperson_id)) : [];
+  // A stay credited to someone who is not in sales (the owner, the revenue desk) earns no one commission: it is
+  // listed with the uncredited ones, so the owner can give it to the salesperson who made the sale. Bookings AVOS made
+  // itself from emails were credited to the owner this way until Jan 2027.
+  const isSales = (id: string | null) => !!id && people.some((u) => u.id === id);
+  const unassigned = seesAll(actor) ? stays.filter((s) => !isSales(s.salesperson_id)).map((s) => ({ ...s, credited_to: s.salesperson_id ? "not in sales" : null })) : [];
+  const others: any[] = [];
   return c.json({ period, plan: pl, staff, unassigned, credited_to_others_paise: sum(others, "commission_base_paise"),
     totals: seesAll(actor) ? { bill_paise: sum(stays, "bill_paise"), collected_paise: sum(stays, "collected_paise"), due_paise: sum(stays, "due_paise"), salaries_paise: sum(staff, "total_paise") } : null,
     salespeople: seesAll(actor) ? people.map((u) => ({ id: u.id, name: u.name })) : [] });

@@ -37,7 +37,7 @@ export function Salary({ me }: { me: Me; refs: Ref }) {
         {s.due_paise > 0 && <div className="note amb" style={{ marginTop: "8px" }}>{inr(s.due_paise)} is still due on these stays. It earns no commission until it is collected; recheck this month once it is.</div>}
       </div>
     </Card>)}
-    {d.unassigned.length > 0 && <Card tone="amb" title="Completed direct stays not credited to anyone" sub="website bookings and older entries: credit the salesperson who made the sale, or leave them out of commission">
+    {d.unassigned.length > 0 && <Card tone="amb" title="Completed direct stays not credited to a salesperson" sub="website and STAAH bookings AVOS made from emails, older entries, and stays credited to the owner or the revenue desk: credit the salesperson who made the sale, or leave them out of commission">
       <StayTable stays={d.unassigned} actions={owner ? (x: any) => d.salespeople.map((u: any) => <Btn key={u.id} small onClick={() => run(async () => { await post("/salary/credit", { booking_id: x.id, salesperson_id: u.id }); await q.reload(); }, `Credited to ${u.name}`)}>Credit {u.name}</Btn>) : undefined} />
     </Card>}
     {d.credited_to_others_paise > 0 && <div className="sub">Direct stays credited to the owner or other staff ({inr(d.credited_to_others_paise)} before GST) earn no sales commission.</div>}
