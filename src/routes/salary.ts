@@ -16,7 +16,7 @@ const r = newRouter();
 r.use("*", requireCap("salary"));
 
 const DEFAULT_PLAN = { base_paise: 800_000, mode: "whole" as SlabMode, slabs: [{ upto_paise: 20_000_000, bp: 800 }, { upto_paise: 30_000_000, bp: 1000 }, { upto_paise: null, bp: 1200 }] as Slab[] };
-const seesAll = (a: Actor) => a.role === "owner" || a.role === "accountant";
+const seesAll = (a: Actor) => a.role === "owner" || a.role === "accountant" || a.role === "revenue";
 
 async function plan(db: D1Database, propertyId: string) {
   const row = await one<any>(db, "SELECT base_paise, mode, slabs_json, updated_at FROM salary_plans WHERE property_id = ?", propertyId);

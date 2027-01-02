@@ -70,6 +70,11 @@ describe("Sales salary", () => {
     expect(own.unassigned).toEqual([]);
     expect((await api("prachi", "POST", "/api/salary/credit", { booking_id: half.id, salesperson_id: prachi.id })).status).toBe(403);
     expect((await api("sindhu", "GET", `/api/salary?period=${period}`)).status).toBe(403);
+    // The revenue desk sees every salesperson's pay, and changes nothing.
+    const rev = await ok("trupti", "GET", `/api/salary?period=${period}`);
+    expect(rev.staff.map((x: any) => x.name)).toContain("Prachi");
+    expect((await api("trupti", "POST", "/api/salary/credit", { booking_id: half.id, salesperson_id: prachi.id })).status).toBe(403);
+    expect((await api("trupti", "PUT", "/api/salary/plan", { base_paise: 1, mode: "whole", slabs: [{ upto_paise: null, bp: 100 }] })).status).toBe(403);
 
     // Credited, the half-paid stay counts only for what was collected.
     await ok("shaji", "POST", "/api/salary/credit", { booking_id: half.id, salesperson_id: prachi.id });

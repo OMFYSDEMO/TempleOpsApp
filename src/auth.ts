@@ -153,8 +153,8 @@ export const CAN: Record<string, Role[]> = {
   ids_capture: ["property", "owner"],
   ids_view: ["sales", "property", "revenue", "owner"],
   form_c: ["sales", "revenue", "owner"],
-  // Sales salary: the owner and the CA see everyone's; a salesperson sees their own (enforced in the route).
-  salary: ["sales", "owner", "accountant"],
+  // Sales salary: the owner, the CA and the revenue desk (Jan 2027, owner) see everyone's; a salesperson sees their own (enforced in the route). Only the owner sets it.
+  salary: ["sales", "owner", "accountant", "revenue"],
   // Bills for the CA (OTA invoices, GST challans and returns, TDS/TCS certificates): the revenue desk and the owner
   // upload, the CA downloads and ticks them as checked.
   bills_upload: ["revenue", "owner"],
