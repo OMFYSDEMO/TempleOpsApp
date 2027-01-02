@@ -98,6 +98,13 @@ async function initialStatus(env: Env, propertyId: string, parsed: ParsedEmail, 
       propertyId, parsed.external_ref, self?.id ?? "", self?.received_at ?? "9999");
     if (earlier) return "duplicate";
   }
+  // The same cancellation email twice (the engine or a forward sends it again): one card is enough.
+  if (parsed.external_ref && parsed.kind === "cancellation") {
+    const at = self?.received_at ?? "9999";
+    const earlier = await one(env.DB, "SELECT id FROM inbox_items WHERE property_id = ? AND kind = 'cancellation' AND external_ref = ? AND status IN ('pending','approved','dismissed') AND id != ? AND (received_at < ? OR (received_at = ? AND id < ?))",
+      propertyId, parsed.external_ref, self?.id ?? "", at, at, self?.id ?? "~");
+    if (earlier) return "duplicate";
+  }
   return parsed.kind === "payment" || parsed.kind === "bank_alert" ? "routed" : "pending";
 }
 
@@ -107,7 +114,10 @@ async function initialStatus(env: Env, propertyId: string, parsed: ParsedEmail, 
  * A forwarded email is kept: that is how staff hand AVOS something on purpose.
  */
 /** A payment link sent to a guest is a record, not work: it is filed with what it asked for. */
-function paymentRequestNote(parsed: ParsedEmail): string | null {
+function paymentRequestNote(parsed: ParsedEmail, subject = ""): string | null {
+  // STAAH's digest of website requests the guest has not paid for yet: a list, not a reservation (its table headings
+  // were once read as a guest called "Email Phone Check in Check out"). Each real booking arrives in its own email.
+  if (/Unconfirmed\s*\/\s*Pending Bookings/i.test(subject)) return "STAAH's list of unconfirmed website requests, not a reservation: each booking arrives in its own email";
   if (parsed.kind === "bank_alert" && (parsed.data as any).beneficiary_confirmation) {
     const d = parsed.data as Record<string, any>;
     return `bank confirms ${d.counterparty ?? "the beneficiary"} received ₹${(Number(d.amount_paise) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })} (${d.method ?? "transfer"} ${d.reference ?? ""}); the payment out is on its own debit alert: filed automatically`;
@@ -187,7 +197,7 @@ export async function ingestEmail(env: Env, propertyId: string, msg: { message_i
   let rawKey: string | null = null;
   if (msg.raw) { rawKey = `inbox/${propertyId}/${iid}.eml`; await env.FILES.put(rawKey, msg.raw, { httpMetadata: { contentType: "message/rfc822" } }); }
   else if (msg.text || msg.html) { rawKey = `inbox/${propertyId}/${iid}.txt`; await env.FILES.put(rawKey, JSON.stringify({ from: msg.from, subject: msg.subject, text: msg.text ?? null, html: msg.html ?? null }), { httpMetadata: { contentType: "application/json" } }); }
-  const own = paymentRequestNote(parsed) ?? await ownMailNote(env, propertyId, msg.from, msg.subject, msg.html, msg.text, parsed);
+  const own = paymentRequestNote(parsed, msg.subject) ?? await ownMailNote(env, propertyId, msg.from, msg.subject, msg.html, msg.text, parsed);
   const status = own ? "dismissed" : await initialStatus(env, propertyId, parsed);
   const b = new Batch(env.DB, null);
   b.add(`INSERT INTO inbox_items (id, property_id, source, kind, message_id, from_addr, subject, received_at, raw_key, parsed_json, parser_version, external_ref, status, auto_note)
@@ -212,7 +222,7 @@ export async function reparseItem(env: Env, propertyId: string, itemId: string, 
   else if (obj) { const j = JSON.parse(await obj.text()); from = j.from ?? from; subject = j.subject ?? subject; text = j.text ?? undefined; html = j.html ?? undefined; }
   else { const d = JSON.parse(item.parsed_json ?? "{}"); text = d.preview ?? ""; }
   const parsed = parseInboundEmail(from, subject, html, text);
-  const own = paymentRequestNote(parsed) ?? await ownMailNote(env, propertyId, from, subject, html, text, parsed);
+  const own = paymentRequestNote(parsed, subject) ?? await ownMailNote(env, propertyId, from, subject, html, text, parsed);
   const status = own ? "dismissed" : await initialStatus(env, propertyId, parsed, { id: item.id, received_at: item.received_at });
   const b = new Batch(env.DB, null);
   b.add("UPDATE inbox_items SET source = ?, kind = ?, parsed_json = ?, parser_version = ?, external_ref = ?, status = ?, auto_note = ? WHERE id = ?",

@@ -233,6 +233,22 @@ export async function autoApply(db: D1Database, property: PropertyRow, item: { i
       // No reference on our side (a stay migrated from AVOS Books, or keyed in by hand): the guest, the dates and the channel.
       let adoptRef = false;
       if (!open.length) { const m = await findByGuestAndDates(db, property, parsed); if (m) { open = [m]; adoptRef = true; } }
+      // The website sent the guest a payment link, the guest never paid, and the request was cancelled: no booking was
+      // ever made, so there is nothing to cancel. Filed, with the reason, instead of waiting for a person.
+      if (!open.length) {
+        const everBooked = await one(db, `SELECT id FROM bookings WHERE property_id = ? AND ${REF_MATCH}`, property.id, ...refArgs(item.external_ref));
+        const linkOnly = await one(db, "SELECT id FROM inbox_items WHERE property_id = ? AND kind = 'payment_request' AND external_ref = ?", property.id, item.external_ref);
+        const paid = await one(db, "SELECT id FROM payments WHERE property_id = ? AND reference LIKE ? AND status != 'void'", property.id, `%${item.external_ref}%`);
+        const paidMail = await one(db, "SELECT id FROM inbox_items WHERE property_id = ? AND kind IN ('payment','new_reservation') AND external_ref = ?", property.id, item.external_ref);
+        if (!everBooked && linkOnly && !paid && !paidMail) {
+          const note = `nothing to cancel: the guest was sent a payment link (${item.external_ref}) and never paid, so no booking was made`;
+          const b = new Batch(db, actor);
+          b.add("UPDATE inbox_items SET status = 'dismissed', auto_applied = 1, auto_note = ?, reviewed_at = ? WHERE id = ?", note, nowIso(), item.id);
+          b.audit("inbox.auto_dismiss", "inbox_item", item.id, { status: "pending" }, { status: "dismissed", reason: note });
+          await b.run();
+          return { applied: true, what: "filed", id: item.id };
+        }
+      }
       if (open.length !== 1) return { applied: false, note: open.length ? "more than one open booking carries that reference" : `no open booking with reference ${item.external_ref}, nor one for ${d.guest_name ?? "that guest"} on ${d.check_in ?? "?"} → ${d.check_out ?? "?"}: find the booking and cancel it by hand` };
       if (open[0].status === "checked_in") return { applied: false, note: "guest is checked in: a person decides" };
       const res = await cancelBooking(db, actor, property, open[0].id, "cancelled", `${item.source} cancellation email`);
