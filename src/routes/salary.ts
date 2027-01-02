@@ -23,7 +23,7 @@ async function plan(db: D1Database, propertyId: string) {
   return row ? { base_paise: row.base_paise as number, mode: row.mode as SlabMode, slabs: JSON.parse(row.slabs_json) as Slab[], updated_at: row.updated_at as string } : { ...DEFAULT_PLAN, updated_at: null };
 }
 
-const COMPLETED = `SELECT b.id, g.name AS guest_name, b.check_in, b.check_out, b.room_total_paise, b.gross_paise, ch.name AS channel_name, b.salesperson_id,
+const COMPLETED = `SELECT b.id, g.name AS guest_name, b.check_in, b.check_out, b.room_total_paise, b.gross_paise, ch.name AS channel_name, b.salesperson_id, b.commission_left_out,
      (SELECT COALESCE(SUM(CASE WHEN kind = 'refund' THEN -amount_paise ELSE amount_paise END), 0) FROM payments WHERE booking_id = b.id AND status != 'void') AS paid_paise
    FROM bookings b JOIN guests g ON g.id = b.guest_id JOIN channels ch ON ch.id = b.channel_id
   WHERE b.property_id = ? AND b.complimentary = 0 AND ch.collection_type = 'direct' AND b.status = 'checked_out' AND b.books_date BETWEEN ? AND ?
@@ -33,7 +33,7 @@ const COMPLETED = `SELECT b.id, g.name AS guest_name, b.check_in, b.check_out, b
 function stayLine(x: any) {
   const collected = Math.min(Math.max(x.paid_paise, 0), x.gross_paise);
   const earns = x.gross_paise > 0 ? Math.round((x.room_total_paise * collected) / x.gross_paise) : 0;
-  return { id: x.id, guest_name: x.guest_name, channel_name: x.channel_name, check_in: x.check_in, check_out: x.check_out, salesperson_id: x.salesperson_id,
+  return { id: x.id, guest_name: x.guest_name, channel_name: x.channel_name, check_in: x.check_in, check_out: x.check_out, salesperson_id: x.salesperson_id, left_out: x.commission_left_out ?? null,
     bill_paise: x.gross_paise, room_paise: x.room_total_paise, collected_paise: collected, due_paise: x.gross_paise - collected, commission_base_paise: earns };
 }
 
@@ -43,7 +43,10 @@ r.get("/", async (c) => {
   if (!/^\d{4}-\d{2}$/.test(period)) throw new HttpError(400, "period must be YYYY-MM");
   const { from, to } = periodRange(period);
   const pl = await plan(c.env.DB, p.id);
-  const stays = (await all<any>(c.env.DB, COMPLETED, p.id, from, to)).map(stayLine);
+  const all_ = (await all<any>(c.env.DB, COMPLETED, p.id, from, to)).map(stayLine);
+  // Left out by the owner (paid in an earlier month's commission, a website booking): listed, never counted.
+  const leftOut = seesAll(actor) ? all_.filter((s) => s.left_out) : [];
+  const stays = all_.filter((s) => !s.left_out);
   const ids = [...new Set(stays.map((s) => s.salesperson_id).filter(Boolean))];
   const people = await all<any>(c.env.DB, `SELECT id, name, base_salary_paise FROM users WHERE property_id = ? AND role = 'sales' AND (active = 1 OR id IN (${ids.map(() => "?").join(",") || "NULL"})) ORDER BY name`, p.id, ...ids);
   const sum = (xs: any[], k: string) => xs.reduce((a, s) => a + s[k], 0);
@@ -63,7 +66,7 @@ r.get("/", async (c) => {
   const isSales = (id: string | null) => !!id && people.some((u) => u.id === id);
   const unassigned = seesAll(actor) ? stays.filter((s) => !isSales(s.salesperson_id)).map((s) => ({ ...s, credited_to: s.salesperson_id ? "not in sales" : null })) : [];
   const others: any[] = [];
-  return c.json({ period, plan: pl, staff, unassigned, credited_to_others_paise: sum(others, "commission_base_paise"),
+  return c.json({ period, plan: pl, staff, unassigned, left_out: leftOut, credited_to_others_paise: sum(others, "commission_base_paise"),
     totals: seesAll(actor) ? { bill_paise: sum(stays, "bill_paise"), collected_paise: sum(stays, "collected_paise"), due_paise: sum(stays, "due_paise"), salaries_paise: sum(staff, "total_paise") } : null,
     salespeople: seesAll(actor) ? people.map((u) => ({ id: u.id, name: u.name })) : [] });
 });
@@ -110,10 +113,19 @@ r.post("/credit", async (c) => {
   const bk = await one<any>(c.env.DB, "SELECT id, salesperson_id, books_date FROM bookings WHERE id = ? AND property_id = ?", str(x.booking_id, "booking_id"), p.id);
   if (!bk) throw new HttpError(404, "booking not found");
   await assertPeriodOpen(c.env.DB, p.id, bk.books_date); // a stay in a locked month keeps its credit
+  // Leave out of commission: nobody is credited, and the reason keeps it off the uncredited list.
+  if (x.leave_out !== undefined) {
+    const why = x.leave_out === null ? null : str(x.leave_out, "leave_out").trim().slice(0, 200) || null;
+    const b = new Batch(c.env.DB, actor);
+    b.add("UPDATE bookings SET commission_left_out = ?, salesperson_id = CASE WHEN ? IS NULL THEN salesperson_id ELSE NULL END, updated_at = datetime('now') WHERE id = ?", why, why, bk.id);
+    b.audit("booking.commission_left_out", "booking", bk.id, { salesperson_id: bk.salesperson_id }, { left_out: why, salesperson_id: why ? null : bk.salesperson_id });
+    await b.run();
+    return c.json({ ok: true });
+  }
   const to = x.salesperson_id === null ? null : str(x.salesperson_id, "salesperson_id");
   if (to && !(await one(c.env.DB, "SELECT id FROM users WHERE id = ? AND property_id = ? AND role = 'sales'", to, p.id))) throw new HttpError(400, "not a salesperson");
   const b = new Batch(c.env.DB, actor);
-  b.add("UPDATE bookings SET salesperson_id = ?, updated_at = datetime('now') WHERE id = ?", to, bk.id);
+  b.add("UPDATE bookings SET salesperson_id = ?, commission_left_out = NULL, updated_at = datetime('now') WHERE id = ?", to, bk.id);
   b.audit("booking.credit_salesperson", "booking", bk.id, { salesperson_id: bk.salesperson_id }, { salesperson_id: to });
   await b.run();
   return c.json({ ok: true });

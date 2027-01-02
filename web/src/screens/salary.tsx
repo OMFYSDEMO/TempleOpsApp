@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { post, api, get } from "../api";
-import { Card, Row, Btn, Chips, Field, Empty, Loading, inr, fmtDate, useLoad, run, thisPeriod, ScrollX } from "../ui";
+import { Card, Row, Btn, Chips, Field, Empty, Loading, inr, fmtDate, useLoad, run, thisPeriod, ScrollX, askText } from "../ui";
 import type { Me, Ref } from "../app";
 
 const rupees = (paise: number | null) => (paise == null ? "" : String(paise / 100));
@@ -16,6 +16,7 @@ export function Salary({ me }: { me: Me; refs: Ref }) {
   const [period, setPeriod] = useState(thisPeriod());
   const q = useLoad(() => get(`/salary?period=${period}`), [period]);
   const owner = me.actor.role === "owner";
+  const leaveOut = async (x: any) => { const why = await askText(`Leave ${x.guest_name} out of commission`, "Why", { ok: "Leave out", body: "It counts for no one this month. For example: paid in November's commission, or a website booking." }); if (why?.trim()) await run(async () => { await post("/salary/credit", { booking_id: x.id, leave_out: why.trim() }); await q.reload(); }, "Left out of commission"); };
   if (!q.data) return <Loading error={q.error} />;
   const d = q.data; const pl = d.plan;
   return <>
@@ -28,7 +29,7 @@ export function Salary({ me }: { me: Me; refs: Ref }) {
       <div className="k"><small>Salaries for {period}</small><b>{inr(d.totals.salaries_paise)}</b></div>
     </div>}
     {d.staff.length === 0 ? <Empty>No salespeople.</Empty> : d.staff.map((s: any) => <Card key={s.user_id} title={`${s.name} · salary ${inr(s.total_paise)}`} sub={`${s.stays.length} direct stay${s.stays.length === 1 ? "" : "s"} completed in ${period}`}>
-      <StayTable stays={s.stays} />
+      <StayTable stays={s.stays} actions={owner ? (x: any) => <Btn small onClick={() => leaveOut(x)}>Leave out</Btn> : undefined} />
       <div style={{ marginTop: "10px" }}>
         <Row label="Sales for commission (room charge before GST, on what was collected)" value={inr(s.sales_paise)} />
         <Row label={<>Base salary{owner && <> <a href="#" onClick={async (e: any) => { e.preventDefault(); const v = prompt(`Base salary for ${s.name} (₹). Leave empty to use the plan's ${inr(pl.base_paise)}.`, s.own_base ? rupees(s.base_paise) : ""); if (v === null) return; await run(async () => { await api("PUT", `/salary/base/${s.user_id}`, { base_paise: v.trim() === "" ? null : toPaise(v) }); await q.reload(); }, "Base saved"); }}>change</a></>}</>} value={inr(s.base_paise)} />
@@ -38,9 +39,12 @@ export function Salary({ me }: { me: Me; refs: Ref }) {
       </div>
     </Card>)}
     {d.unassigned.length > 0 && <Card tone="amb" title="Completed direct stays not credited to a salesperson" sub="website and STAAH bookings AVOS made from emails, older entries, and stays credited to the owner or the revenue desk: credit the salesperson who made the sale, or leave them out of commission">
-      <StayTable stays={d.unassigned} actions={owner ? (x: any) => d.salespeople.map((u: any) => <Btn key={u.id} small onClick={() => run(async () => { await post("/salary/credit", { booking_id: x.id, salesperson_id: u.id }); await q.reload(); }, `Credited to ${u.name}`)}>Credit {u.name}</Btn>) : undefined} />
+      <StayTable stays={d.unassigned} actions={owner ? (x: any) => d.salespeople.map((u: any) => <Btn key={u.id} small onClick={() => run(async () => { await post("/salary/credit", { booking_id: x.id, salesperson_id: u.id }); await q.reload(); }, `Credited to ${u.name}`)}>Credit {u.name}</Btn>).concat(<Btn key="out" small onClick={() => leaveOut(x)}>Leave out</Btn>) : undefined} />
     </Card>}
     {d.credited_to_others_paise > 0 && <div className="sub">Direct stays credited to the owner or other staff ({inr(d.credited_to_others_paise)} before GST) earn no sales commission.</div>}
+    {d.left_out?.length > 0 && <Card title="Left out of commission" sub="counted for no one this month, with the reason">
+      <StayTable stays={d.left_out} actions={owner ? (x: any) => <><span className="muted">{x.left_out}</span> <Btn small onClick={() => run(async () => { await post("/salary/credit", { booking_id: x.id, leave_out: null }); await q.reload(); }, "Back in")}>Put back</Btn></> : (x: any) => <span className="muted">{x.left_out}</span>} />
+    </Card>}
     <PlanCard plan={pl} owner={owner} onSaved={q.reload} />
   </>;
 }

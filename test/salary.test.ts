@@ -70,6 +70,15 @@ describe("Sales salary", () => {
     expect(own.unassigned).toEqual([]);
     expect((await api("prachi", "POST", "/api/salary/credit", { booking_id: half.id, salesperson_id: prachi.id })).status).toBe(403);
     expect((await api("sindhu", "GET", `/api/salary?period=${period}`)).status).toBe(403);
+    // The owner leaves a stay out (paid in an earlier month): it counts for no one and is not on the uncredited list.
+    await ok("shaji", "POST", "/api/salary/credit", { booking_id: half.id, leave_out: "paid in November's commission" });
+    const lo = await ok("shaji", "GET", `/api/salary?period=${period}`);
+    expect(lo.left_out.map((x: any) => x.id)).toContain(half.id);
+    expect(lo.unassigned.map((x: any) => x.id)).not.toContain(half.id);
+    expect(lo.staff.flatMap((st: any) => st.stays.map((x: any) => x.id))).not.toContain(half.id);
+    expect((await api("trupti", "POST", "/api/salary/credit", { booking_id: half.id, leave_out: null })).status).toBe(403);
+    await ok("shaji", "POST", "/api/salary/credit", { booking_id: half.id, leave_out: null });
+    expect((await ok("shaji", "GET", `/api/salary?period=${period}`)).left_out).toEqual([]);
     // The revenue desk sees every salesperson's pay, and changes nothing.
     const rev = await ok("trupti", "GET", `/api/salary?period=${period}`);
     expect(rev.staff.map((x: any) => x.name)).toContain("Prachi");
